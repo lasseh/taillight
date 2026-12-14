@@ -15,7 +15,10 @@ COPY --from=build --chown=101:0 /app/dist/config.js /usr/share/nginx/html/config
 # Entrypoint script for runtime config injection
 COPY docker-entrypoint.sh /docker-entrypoint.d/40-inject-config.sh
 
-# Static-only nginx config (no API proxy)
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+# A template: the entrypoint envsubsts it into conf.d/default.conf at start,
+# filling ${NGINX_LOCAL_RESOLVERS} from /etc/resolv.conf. Only defined env
+# vars are substituted, so nginx's own $host, $api_backend etc. pass through.
+ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
+COPY nginx.conf /etc/nginx/templates/default.conf.template
 
 EXPOSE 8080
