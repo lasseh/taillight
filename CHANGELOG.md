@@ -211,6 +211,8 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Live feeds: scrolling up after returning to live no longer repeats the newest rows, rows trimmed from a busy feed can be scrolled back to, rows that arrive while a page loads are kept, and a feed that was off screen during a connection gap reloads when it is opened
+- Time filter: a side left empty stays open. It used to become today at 00:00, which could turn "from 10:00" into "00:00 to 10:00"
 - `taillight-shipper`: `min_level` takes effect, and an unknown value stops startup. Levels such as `err`, `crit` and pino's numbers keep their severity instead of arriving as INFO, numeric times are read, and a value the shipper cannot read is kept as an attribute
 - `taillight-shipper` stops reading while its buffer is full instead of dropping lines, so the program piping into it can wait too. A file that is missing at startup is waited for, as the README said
 - AI reports cover the window on their label. A report that waited in the queue, or was started with "Run now", analysed the window that ended when it ran

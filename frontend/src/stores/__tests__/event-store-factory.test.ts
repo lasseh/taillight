@@ -2,8 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ref, type Ref } from 'vue'
 
 // Mock vue-router before importing the factory.
+const route = vi.hoisted(() => ({ name: 'srvlog', query: {} }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ name: 'srvlog', query: {} }),
+  useRoute: () => route,
   useRouter: () => ({
     replace: vi.fn(() => Promise.resolve()),
   }),
@@ -12,7 +13,7 @@ vi.mock('vue-router', () => ({
 import { createApp } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
-import { createEventStore, SEARCH_WINDOW_MS } from '../event-store-factory'
+import { createEventStore, cursorBefore, SEARCH_WINDOW_MS } from '../event-store-factory'
 import { useScrollStore } from '../scroll'
 
 interface TestEvent {
@@ -23,6 +24,9 @@ interface TestEvent {
 
 type Page = { data: TestEvent[]; cursor?: string; has_more: boolean }
 
+// Gives an event the time the store needs: one second per id.
+const stamp = (e: TestEvent) => ({ ...e, received_at: new Date(e.id * 1000).toISOString() })
+
 function makeStore(
   fetchEvents: (params: URLSearchParams, signal?: AbortSignal) => Promise<Page> = vi.fn(() =>
     Promise.resolve({ data: [] as TestEvent[], has_more: false }),
@@ -31,13 +35,16 @@ function makeStore(
   activeFilters: Record<string, string> = {},
 ) {
   // Captures the SSE callback so tests can push events into the store.
-  let emit: ((event: TestEvent) => void) | null = null
+  let emit: ((event: ReturnType<typeof stamp>) => void) | null = null
   // Bumped by tests to simulate a long outage or a server resync.
   const reconnectAfterGap = ref(0)
-  const useStore = createEventStore<TestEvent>({
+  const useStore = createEventStore<ReturnType<typeof stamp>>({
     id: `test-events-${Math.random()}`,
     routeName: 'srvlog',
-    fetchEvents,
+    fetchEvents: async (params, signal) => {
+      const page = await fetchEvents(params, signal)
+      return { ...page, data: page.data.map(stamp) }
+    },
     useStream: () => ({
       connected: ref(true),
       reconnectAfterGap,
@@ -50,8 +57,30 @@ function makeStore(
     matchesFilters: () => true,
     ...(showMuted && { showMuted: () => showMuted }),
   })
-  return { useStore, emit: (event: TestEvent) => emit!(event), reconnectAfterGap }
+  return { useStore, emit: (event: TestEvent) => emit!(stamp(event)), reconnectAfterGap }
 }
+
+// A fake list API over rows 1..last, newest first, 100 per page.
+function fakeServer(last: number) {
+  const db = { last }
+  const fetchEvents = vi.fn(async (params: URLSearchParams): Promise<Page> => {
+    const cursor = params.get('cursor')
+    const before = cursor ? Number(atob(cursor).split(',')[1]) : db.last + 1
+    const data: TestEvent[] = []
+    for (let id = before - 1; id >= 1 && data.length < 100; id--) data.push({ id, message: '' })
+    const oldest = data[data.length - 1]
+    return {
+      data,
+      ...(oldest && { cursor: cursorBefore(stamp(oldest)) }),
+      has_more: (oldest?.id ?? 1) > 1,
+    }
+  })
+  return { db, fetchEvents }
+}
+
+// The ids first..last, in order.
+const idRange = (first: number, last: number) =>
+  Array.from({ length: last - first + 1 }, (_, i) => first + i)
 
 // A fetchEvents whose calls stay pending until the test resolves them. It
 // ignores the abort signal, like a response already in hand when the abort
@@ -291,6 +320,67 @@ describe('createEventStore', () => {
     expect(fetchEvents).toHaveBeenCalledOnce()
   })
 
+  it('cursorBefore writes the cursor of model.Cursor.Encode', () => {
+    // TestCursor_MatchesTheFrontend in api/internal/model has the same pair.
+    expect(cursorBefore({ id: 42, received_at: '2026-12-22T11:00:00.12345+01:00' })).toBe(
+      'MTc5NzkzMzYwMDEyMzQ1MDAwMCw0Mg==',
+    )
+  })
+
+  it('pages back without duplicates after returning to live', async () => {
+    const { useStore } = makeStore(fakeServer(300).fetchEvents)
+    const store = useStore()
+
+    await store.enter()
+    store.reattach()
+    await store.loadHistory()
+
+    expect(store.events.map((e) => e.id)).toEqual(idRange(101, 300))
+  })
+
+  it('pages back to the rows trimmed at the live cap', async () => {
+    const { db, fetchEvents } = fakeServer(300)
+    const { useStore, emit } = makeStore(fetchEvents)
+    const store = useStore()
+
+    await store.enter()
+    for (const id of idRange(301, 2500)) {
+      db.last = id
+      emit({ id, message: '' })
+    }
+    expect(store.events).toHaveLength(2000)
+    await store.loadHistory()
+
+    expect(store.events.map((e) => e.id)).toEqual(idRange(401, 2500))
+  })
+
+  it('keeps live events that arrive while the first page loads', async () => {
+    const { calls, fetchEvents } = deferredFetch()
+    const { useStore, emit } = makeStore(fetchEvents)
+    const store = useStore()
+
+    const entered = store.enter()
+    emit({ id: 2, message: 'also in the page' })
+    emit({ id: 3, message: 'stored after the query ran' })
+    calls[0]!.resolve({ data: [2, 1].map((id) => ({ id, message: '' })), has_more: false })
+    await entered
+
+    expect(store.events.map((e) => e.id)).toEqual([1, 2, 3])
+  })
+
+  it('a stream gap empties a feed that is off screen, so its view reloads it', async () => {
+    const { useStore, reconnectAfterGap } = makeStore(fakeServer(300).fetchEvents)
+    const store = useStore()
+
+    await store.enter()
+    route.name = 'netlog'
+    reconnectAfterGap.value++
+    await flushPromises()
+    route.name = 'srvlog'
+
+    expect(store.events).toEqual([])
+  })
+
   it('a stream gap while pinned refetches at once', async () => {
     const fetchEvents = vi.fn(() => Promise.resolve({ data: [] as TestEvent[], has_more: false }))
     const { useStore, reconnectAfterGap } = makeStore(fetchEvents)
@@ -475,7 +565,7 @@ describe('createEventStore', () => {
       calls[1]!.resolve({ data: [{ id: 2, message: 'plain' }], has_more: false })
       await flushPromises()
       expect(store.loading).toBe(false)
-      expect(store.events.map((e) => e.id)).toEqual([2])
+      expect(store.events.map((e) => e.id)).toEqual([2, 3])
     })
 
     it('a toggle to show during a load ends with the show-mode page, even if the stale one lands last', async () => {
@@ -503,10 +593,12 @@ describe('createEventStore', () => {
       await flushPromises()
 
       expect(store.loading).toBe(false)
-      expect(store.events).toEqual([
-        { id: 1, message: 'plain' },
-        { id: 2, message: 'muted', muted_by: 5 },
-      ])
+      expect(store.events).toEqual(
+        [
+          { id: 1, message: 'plain' },
+          { id: 2, message: 'muted', muted_by: 5 },
+        ].map(stamp),
+      )
     })
 
     it('toggleMuted() flips the show state and refetches', async () => {

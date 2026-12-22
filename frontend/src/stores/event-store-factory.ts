@@ -30,7 +30,25 @@ const DETACHED_SSE_APPEND_LIMIT = 500
 // history before the 'to' bound (or now).
 export const SEARCH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 
-interface EventStoreConfig<TEvent extends { id: number; muted_by?: number }> {
+/** What the store needs to know about an event. */
+interface FeedEvent {
+  id: number
+  received_at: string
+  muted_by?: number
+}
+
+/**
+ * The list API's cursor for "older than this event": base64 of
+ * "<unix nanoseconds>,<id>", as model.Cursor.Encode writes it. Built from the
+ * text because a Date drops the microseconds.
+ */
+export function cursorBefore(event: FeedEvent): string {
+  const [, fraction = ''] = /\.(\d+)/.exec(event.received_at) ?? []
+  const seconds = Date.parse(event.received_at.replace(/\.\d+/, '')) / 1000
+  return btoa(`${seconds}${fraction.padEnd(9, '0')},${event.id}`)
+}
+
+interface EventStoreConfig<TEvent extends FeedEvent> {
   /** Pinia store identifier. */
   id: string
   /** Route name to watch for filter changes. */
@@ -62,9 +80,7 @@ interface EventStoreConfig<TEvent extends { id: number; muted_by?: number }> {
 /**
  * Creates a Pinia event store with SSE subscription, deduplication, and cursor-based pagination.
  */
-export function createEventStore<TEvent extends { id: number; muted_by?: number }>(
-  config: EventStoreConfig<TEvent>,
-) {
+export function createEventStore<TEvent extends FeedEvent>(config: EventStoreConfig<TEvent>) {
   return defineStore(config.id, () => {
     const route = useRoute()
 
@@ -83,6 +99,10 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
     // SSE deduplication.
     const _knownIds = new Set<number>()
     const _initialLoadComplete = ref(false)
+
+    // Live events that arrived while enter() was loading. Its query may have
+    // read the table before they were stored, so they are handled after it.
+    let _pending: TEvent[] = []
 
     // Detached live-tail bookkeeping (plain lets — nothing renders them).
     let _detachedAppends = 0
@@ -106,8 +126,28 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
     // Wrap the Pinia-unwrapped activeFilters in a computed for reactivity.
     const activeFilters = computed(() => filterStore.activeFilters)
 
-    const _unsubscribe = stream.subscribe((event) => {
-      if (!_initialLoadComplete.value) return
+    // Keep the newest MAX_EVENTS rows. The trimmed ones can still be paged
+    // back, so history continues from the oldest row kept, and a page already
+    // on its way continues from the wrong one.
+    function trimToLive(rows: TEvent[]) {
+      if (rows.length > MAX_EVENTS) {
+        rows = rows.slice(-MAX_EVENTS)
+        _abortController?.abort()
+        cursor.value = cursorBefore(rows[0]!)
+        hasMore.value = true
+        atCap.value = false
+      }
+      events.value = rows
+    }
+
+    function onLiveEvent(event: TEvent) {
+      if (!_initialLoadComplete.value) {
+        if (loading.value) {
+          _pending.push(event)
+          if (_pending.length > MAX_EVENTS) _pending.shift()
+        }
+        return
+      }
       if (_knownIds.has(event.id)) return
       if (!config.matchesFilters(event, activeFilters.value)) return
       _knownIds.add(event.id)
@@ -129,8 +169,7 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
       if (scrollStore.isPinned(config.routeName)) {
         // Live-tail: append with cap, oldest trimmed.
         _detachedAppends = 0
-        const next = [...events.value, event]
-        events.value = next.length > MAX_EVENTS ? next.slice(-MAX_EVENTS) : next
+        trimToLive([...events.value, event])
       } else if (
         !atCap.value &&
         _detachedAppends < DETACHED_SSE_APPEND_LIMIT &&
@@ -153,7 +192,8 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
         _droppedWhileDetached = true
         scrollStore.addNewEvents(config.routeName, 1)
       }
-    })
+    }
+    const _unsubscribe = stream.subscribe(onLiveEvent)
 
     let _abortController: AbortController | null = null
     // Bumped by each load that passes the guards; a load whose number is no
@@ -225,14 +265,16 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
         const page = showMuted.value ? reversed : reversed.filter((e) => e.muted_by == null)
 
         if (reset) {
-          events.value = page.length > MAX_EVENTS ? page.slice(-MAX_EVENTS) : page
+          events.value = page
         } else {
+          const shown = new Set(events.value.map((e) => e.id))
+          const older = page.filter((e) => !shown.has(e.id))
           const merge = () => {
             // Scrollback mode: prepend without trimming. The buffer holds the
             // complete chronological window from the oldest paged-back event
             // through the live tail. Re-attach to live (reattach()) trims it
             // back to MAX_EVENTS.
-            events.value = [...page, ...events.value]
+            events.value = [...older, ...events.value]
           }
           // wrapMerge lets the caller preserve scroll position when prepending
           // older events (see EventTable.preserveScrollForPrepend).
@@ -281,6 +323,7 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
       hasMore.value = false
       atCap.value = false
       _knownIds.clear()
+      _pending = []
       _initialLoadComplete.value = false
       _detachedAppends = 0
       _droppedWhileDetached = false
@@ -295,6 +338,7 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
       hasMore.value = false
       atCap.value = false
       _knownIds.clear()
+      _pending = []
       _initialLoadComplete.value = false
       _detachedAppends = 0
       _droppedWhileDetached = false
@@ -302,7 +346,11 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
 
       // A superseded enter leaves the flag to the enter that replaced it, so
       // live events wait for the load that will actually land.
-      if (await loadHistory(true)) _initialLoadComplete.value = true
+      if (!(await loadHistory(true))) return
+      _initialLoadComplete.value = true
+      const pending = _pending
+      _pending = []
+      pending.forEach(onLiveEvent)
     }
 
     /**
@@ -310,11 +358,8 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
      * jump-to-latest, organic scroll-to-bottom). If live events were dropped
      * while detached (DETACHED_SSE_APPEND_LIMIT), the tail has a gap and the
      * buffer is refetched via enter(). Otherwise the scrollback buffer is
-     * trimmed back to MAX_EVENTS and pagination state reset. The cursor is
-     * nulled because it points to events older than the buffer's previous
-     * top, which after trimming is no longer adjacent to anything in the
-     * buffer — the next paginate-back will fetch the latest 100 with no
-     * cursor and use the response's fresh cursor for subsequent pages.
+     * trimmed back to MAX_EVENTS; when it is no longer than that, history
+     * continues from where it was.
      */
     function reattach() {
       _detachedAppends = 0
@@ -327,14 +372,7 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
         void enter()
         return
       }
-      if (events.value.length > MAX_EVENTS) {
-        events.value = events.value.slice(-MAX_EVENTS)
-      }
-      cursor.value = null
-      hasMore.value = true
-      atCap.value = false
-      _knownIds.clear()
-      for (const e of events.value) _knownIds.add(e.id)
+      trimToLive(events.value)
     }
 
     /**
@@ -356,6 +394,7 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
       error.value = null
       loading.value = false
       _knownIds.clear()
+      _pending = []
       _detachedAppends = 0
       _droppedWhileDetached = false
       hiddenMutedCount.value = 0
@@ -381,20 +420,20 @@ export function createEventStore<TEvent extends { id: number; muted_by?: number 
     // backfill leaves an invisible gap between backfill and live events.
     // While pinned to live, refresh the view from REST so the user sees the
     // actual recent history. While scrolled back, keep the user's buffer and
-    // mark the gap so reattach() refetches when they return to live. Only act
-    // when this store's view is active; other routes will refresh via their
-    // own enter() on activation.
+    // mark the gap so reattach() refetches when they return to live. A feed
+    // that is off screen is emptied: its view loads an empty feed when it is
+    // activated.
     const _stopReconnectWatch = watch(
       () => stream.reconnectAfterGap.value,
       (count, prev) => {
         if (count === prev) return
         if (!_initialLoadComplete.value) return
-        if (route.name !== config.routeName) return
         if (!scrollStore.isPinned(config.routeName)) {
           _droppedWhileDetached = true
           return
         }
-        enter()
+        if (route.name === config.routeName) enter()
+        else reset()
       },
     )
 

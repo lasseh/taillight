@@ -127,6 +127,16 @@ func TestCursor_EncodeDecode(t *testing.T) {
 	}
 }
 
+// The live feeds build this cursor themselves for the oldest row they kept
+// (cursorBefore in the frontend's event-store-factory.ts, tested with the same
+// pair), so a new cursor format has to change both.
+func TestCursor_MatchesTheFrontend(t *testing.T) {
+	c := Cursor{ReceivedAt: time.Date(2026, 12, 22, 10, 0, 0, 123450000, time.UTC), ID: 42}
+	if got, want := c.Encode(), "MTc5NzkzMzYwMDEyMzQ1MDAwMCw0Mg=="; got != want {
+		t.Errorf("Encode() = %q, want %q", got, want)
+	}
+}
+
 func TestDecodeCursor_Invalid(t *testing.T) {
 	tests := []struct {
 		name  string
