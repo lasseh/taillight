@@ -528,6 +528,12 @@ The standard deployment runs 4 containers on a bridge network:
 
 **Volumes:** `pgdata` for PostgreSQL data persistence, and `rsyslog-spool` for logs rsyslog has queued while the database is away, so recreating its container keeps them. Config mounted read-only at `/config.yml`. All containers use the `json-file` logging driver so container logs never leak into host syslog (the API ships its own logs via the built-in logshipper instead).
 
+**Newer TimescaleDB image:** pulling one does not upgrade the extension in an existing database. After the pull, run this. The image ships only the newer versions of the library, so a database left too far behind stops loading.
+
+```sh
+docker compose exec postgres psql -X -U taillight -d taillight -c 'ALTER EXTENSION timescaledb UPDATE'
+```
+
 ### Production (nginx Reverse Proxy)
 
 In production, an nginx reverse proxy sits in front of all services on a single domain:
