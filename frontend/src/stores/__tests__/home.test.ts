@@ -19,6 +19,7 @@ function net(id: number, received_at: string): NetlogEvent {
 function summary(partial: Partial<SrvlogSummary>): SrvlogSummary {
   return {
     total: 0,
+    previous_total: 0,
     trend: 0,
     errors: 0,
     warnings: 0,
@@ -103,25 +104,19 @@ describe('home store — combined syslog getters (cross-feed shaping)', () => {
     expect(store.syslogTrend).toBe(0)
   })
 
-  it('syslogTrend reconstructs each feed previous-period total and recombines', () => {
+  it('syslogTrend compares the totals of both feeds with their previous period', () => {
     const store = useHomeStore()
-    // srvlog: 110 now, +10% → prev 100. netlog: 220 now, +10% → prev 200.
-    // Combined: 330 vs 300 → +10%.
-    store.srvlogSummary = summary({ total: 110, trend: 10 })
-    store.netlogSummary = summary({ total: 220, trend: 10 })
-    expect(store.syslogTrend).toBeCloseTo(10, 6)
+    store.srvlogSummary = summary({ total: 150, previous_total: 100 })
+    store.netlogSummary = summary({ total: 100, previous_total: 200 })
+    expect(store.syslogTrend).toBeCloseTo(-16.667, 3) // 250 against 300
 
-    // srvlog: 150 now, +50% → prev 100. netlog: 100 now, -50% → prev 200.
-    // Combined: 250 vs 300 → -16.667%.
-    store.srvlogSummary = summary({ total: 150, trend: 50 })
-    store.netlogSummary = summary({ total: 100, trend: -50 })
-    expect(store.syslogTrend).toBeCloseTo(-16.667, 3)
-  })
+    // A feed that went silent still counts with what it had before.
+    store.netlogSummary = summary({ total: 0, previous_total: 200, trend: -100 })
+    expect(store.syslogTrend).toBe(-50) // 150 against 300
 
-  it('syslogTrend uses the current total as previous when a feed trend is 0', () => {
-    const store = useHomeStore()
-    store.srvlogSummary = summary({ total: 100, trend: 0 })
-    expect(store.syslogTrend).toBe(0)
+    store.srvlogSummary = summary({ total: 100, previous_total: 0 })
+    store.netlogSummary = null
+    expect(store.syslogTrend).toBe(100)
   })
 
   it('syslogSeverityBreakdown merges same-severity counts, recomputes pct, sorts ascending', () => {

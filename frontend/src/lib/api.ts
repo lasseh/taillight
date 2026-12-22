@@ -2,12 +2,7 @@ import type { SrvlogListResponse, MetaResponse, SingleSrvlogResponse } from '@/t
 import type { NetlogListResponse, SingleNetlogResponse } from '@/types/netlog'
 import type { NetboxEnrichmentResponse } from '@/types/netbox'
 import type { AppLogListResponse, SingleAppLogResponse } from '@/types/applog'
-import type {
-  VolumeResponse,
-  SeverityVolumeResponse,
-  SrvlogSummaryResponse,
-  AppLogSummaryResponse,
-} from '@/types/stats'
+import type { VolumeResponse, SrvlogSummaryResponse, AppLogSummaryResponse } from '@/types/stats'
 import type { RsyslogStatsSummaryResponse, RsyslogStatsVolumeResponse } from '@/types/rsyslog-stats'
 import type {
   TaillightMetricsSummaryResponse,
@@ -309,10 +304,6 @@ export const api = {
     return fetchAPI(`/api/v1/netlog/stats/volume?${params}`)
   },
 
-  getNetlogSeverityVolume(params: URLSearchParams): Promise<SeverityVolumeResponse> {
-    return fetchAPI(`/api/v1/netlog/stats/severity-volume?${params}`)
-  },
-
   getNetlogDeviceSummary(hostname: string): Promise<DeviceSummaryResponse> {
     return fetchAPI(`/api/v1/netlog/device/${encodeURIComponent(hostname)}`)
   },
@@ -345,14 +336,6 @@ export const api = {
 
   getAppLogVolume(params: URLSearchParams): Promise<VolumeResponse> {
     return fetchAPI(`/api/v1/applog/stats/volume?${params}`)
-  },
-
-  getSrvlogSeverityVolume(params: URLSearchParams): Promise<SeverityVolumeResponse> {
-    return fetchAPI(`/api/v1/srvlog/stats/severity-volume?${params}`)
-  },
-
-  getAppLogSeverityVolume(params: URLSearchParams): Promise<SeverityVolumeResponse> {
-    return fetchAPI(`/api/v1/applog/stats/severity-volume?${params}`)
   },
 
   // Device

@@ -3372,6 +3372,9 @@ components:
       properties:
         total:
           type: integer
+        previous_total:
+          type: integer
+          description: Events in the equally long period before this one
         trend:
           type: number
           format: double

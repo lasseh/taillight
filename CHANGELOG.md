@@ -155,6 +155,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Changed
 
+- Home dashboard: asks the database for much less. Heatmaps refresh every 5 minutes instead of every 30 seconds, and three queries whose results were never shown are gone
 - App log search matches parts of words in the message and the attrs, everywhere. History matched whole words while the live feed matched parts of words in the message only, so a hit could vanish on reload. A service or host name is no longer found by the search; use their filters. Migration 000031 drops the unused search index
 - **Upgrade note:** a number or duration in the config that does not parse now stops startup with an error naming the key. `netlog_days: 180d`, `0` or an empty value used to load as 1 day, which startup then applied as the delete policy, and `send_timeout: 10` meant 10 nanoseconds. Durations need a unit (`10s`), and retention is a whole number of days, 1 or more
 - When a feed has more than 10000 distinct hosts, programs, tags, services or components, the filter dropdowns and the analysis pickers list the 10000 most recently seen ones instead of the first 10000 in the alphabet. Migration 000030 adds the indexes
@@ -212,6 +213,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Home dashboard: the combined syslog trend no longer shows "NaN%" when a feed went silent, recent event lists refill after a break in the stream and say when they could not be loaded, and live events come back after an outage even if one feed keeps failing
 - Device pages: the top messages load much faster with long history, and an unknown host no longer has the address "invalid IP"
 - Docker Compose: logs that rsyslog has queued while the database is away now survive recreating its container (new volume `rsyslog-spool`)
 - CSV export: a file cut at 100,000 rows ends with a row that says so, and a database error fails the download. Both used to give a normal-looking but incomplete file

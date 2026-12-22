@@ -332,6 +332,7 @@ function getSeverityBgClass(level: string): string {
             <WidgetCloseButton v-if="editing" @close="hideWidget('syslog-recent')" />
             <RecentCriticalLogs
               :events="home.combinedRecentEvents"
+              :load-failed="home.recentFailed"
               show-hostname
               show-feed
               :flash-ids="newSyslogIds"
@@ -544,7 +545,11 @@ function getSeverityBgClass(level: string): string {
                   v-if="home.recentApplogEvents.length === 0"
                   class="text-t-fg-dark px-4 py-2 text-center text-xs"
                 >
-                  No recent error events (error, fatal, panic)
+                  {{
+                    home.recentFailed
+                      ? 'Could not load recent events'
+                      : 'No recent error events (error, fatal, panic)'
+                  }}
                 </div>
                 <!-- Mobile: color bar + service + message -->
                 <router-link

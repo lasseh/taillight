@@ -17,6 +17,8 @@ const props = withDefaults(
   defineProps<{
     events: TaggedEvent[]
     title?: string
+    /** The list is empty because loading it failed, not because all is well. */
+    loadFailed?: boolean
     showHostname?: boolean
     showFeed?: boolean
     flashIds?: Set<number>
@@ -49,7 +51,11 @@ const chronological = computed(() => [...props.events].reverse())
     </h3>
     <div>
       <div v-if="events.length === 0" class="text-t-fg-dark px-4 py-2 text-center text-xs">
-        No recent high-severity events (emerg, alert, crit)
+        {{
+          loadFailed
+            ? 'Could not load recent events'
+            : 'No recent high-severity events (emerg, alert, crit)'
+        }}
       </div>
       <!-- Mobile: color bar + hostname + message -->
       <RouterLink

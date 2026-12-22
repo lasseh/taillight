@@ -342,16 +342,15 @@ func (s *Store) getSyslogSummary(ctx context.Context, feed string, rangeDur time
 	}
 
 	// Get previous period total for trend calculation.
-	var prevTotal int64
 	err = s.pool.QueryRow(ctx,
 		fmt.Sprintf("SELECT COALESCE(SUM(cnt), 0)::bigint FROM %s WHERE bucket >= $2 AND bucket < $1", counts),
-		since, prevStart).Scan(&prevTotal)
+		since, prevStart).Scan(&summary.PreviousTotal)
 	if err != nil {
 		return model.SyslogSummary{}, fmt.Errorf("%s prev total query: %w", feed, err)
 	}
 
-	if prevTotal > 0 {
-		summary.Trend = float64(summary.Total-prevTotal) / float64(prevTotal) * 100
+	if prev := summary.PreviousTotal; prev > 0 {
+		summary.Trend = float64(summary.Total-prev) / float64(prev) * 100
 	}
 
 	// Get top hosts.
