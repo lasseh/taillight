@@ -319,25 +319,20 @@ func (s *Store) GetNetlogDeviceSummary(ctx context.Context, hostname string) (mo
 	)
 
 	// Q3: top normalized messages (24h).
-	// CTE aggregates per pattern, then joins back to get severity from the
-	// actual latest event (max id) — avoids min(severity) / max(id) mismatch.
+	// The severity is that of the latest event (max id), the one the row links to.
 	msgSince := time.Now().UTC().Add(-24 * time.Hour)
 	batch.Queue(
-		`WITH agg AS (
-		     SELECT msg_pattern AS pattern,
-		         min(message) AS sample,
-		         count(*) AS cnt,
-		         max(id) AS latest_id,
-		         max(received_at) AS latest_at
-		     FROM netlog_events
-		     WHERE hostname = $1 AND received_at >= $2 AND msg_pattern != ''
-		     GROUP BY msg_pattern
-		     ORDER BY cnt DESC, msg_pattern
-		     LIMIT 10
-		 )
-		 SELECT a.pattern, a.sample, a.cnt, a.latest_id, a.latest_at, e.severity
-		 FROM agg a
-		 JOIN netlog_events e ON e.id = a.latest_id`,
+		`SELECT msg_pattern,
+		     min(message) AS sample,
+		     count(*) AS cnt,
+		     max(id) AS latest_id,
+		     max(received_at) AS latest_at,
+		     last(severity, id) AS severity
+		 FROM netlog_events
+		 WHERE hostname = $1 AND received_at >= $2 AND msg_pattern != ''
+		 GROUP BY msg_pattern
+		 ORDER BY cnt DESC, msg_pattern
+		 LIMIT 10`,
 		hostname, msgSince,
 	)
 
@@ -447,7 +442,9 @@ func (s *Store) GetNetlogDeviceSummary(ctx context.Context, hostname string) (mo
 	if err := results.QueryRow().Scan(&ip); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return summary, fmt.Errorf("netlog device latest ip: %w", err)
 	}
-	summary.FromhostIP = ip.String()
+	if ip.IsValid() {
+		summary.FromhostIP = ip.String()
+	}
 
 	// R6: log activity time series.
 	actRows, err := results.Query()

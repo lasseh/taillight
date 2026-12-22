@@ -212,6 +212,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Device pages: the top messages load much faster with long history, and an unknown host no longer has the address "invalid IP"
 - Docker Compose: logs that rsyslog has queued while the database is away now survive recreating its container (new volume `rsyslog-spool`)
 - CSV export: a file cut at 100,000 rows ends with a row that says so, and a database error fails the download. Both used to give a normal-looking but incomplete file
 - Taillight's own metric charts count all growth between snapshots. The 1 h charts showed half the real rate, and a restart showed up as millions of events

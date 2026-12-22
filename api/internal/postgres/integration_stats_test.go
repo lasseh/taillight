@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -259,5 +260,51 @@ func TestIntegration_ListHostsPaginatesAndFilters(t *testing.T) {
 				t.Errorf("first host = %v, want %s", page.Hosts, tt.first)
 			}
 		})
+	}
+}
+
+// The severity of a top message is that of the newest event in the group, not
+// of any event in it.
+func TestIntegration_DeviceTopMessages(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "srvlog_events", "netlog_events", "applog_events")
+	store := NewStore(pool)
+	ctx := context.Background()
+
+	at := time.Now().UTC().Add(-time.Hour)
+	for i, sev := range []int{2, 6, 4} {
+		at, msg := at.Add(time.Duration(i)*time.Minute), fmt.Sprintf("link %d down", i)
+		insertSrvlogEvent(t, pool, at, "h", "", sev, msg)
+		insertNetlogEvent(t, pool, at, "h", "", sev, msg)
+		insertAppLogEvent(t, pool, at, "svc", "", "h", []string{"FATAL", "INFO", "WARN"}[i], msg, "")
+	}
+
+	srvlog, err := store.GetSrvlogDeviceSummary(ctx, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	netlog, err := store.GetNetlogDeviceSummary(ctx, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for feed, top := range map[string][]model.TopMessage{"srvlog": srvlog.TopMessages, "netlog": netlog.TopMessages} {
+		if len(top) != 1 || top[0].Count != 3 || top[0].Severity != 4 {
+			t.Errorf("%s top messages = %+v, want one group of 3 with severity 4", feed, top)
+		}
+	}
+	applog, err := store.GetAppLogDeviceSummary(ctx, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if top := applog.TopMessages; len(top) != 1 || top[0].Count != 3 || top[0].Level != "WARN" {
+		t.Errorf("applog top messages = %+v, want one group of 3 with level WARN", top)
+	}
+
+	unknown, err := store.GetSrvlogDeviceSummary(ctx, "no-such-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknown.FromhostIP != "" {
+		t.Errorf("address of an unknown host = %q, want none", unknown.FromhostIP)
 	}
 }
