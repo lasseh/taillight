@@ -237,13 +237,7 @@ func runServe(_ *cobra.Command, _ []string) error {
 		IdleTimeout:  120 * time.Second,
 	}
 
-	go func() {
-		logger.Info("starting server", "addr", cfg.ListenAddr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("server error", "err", err)
-			cancel()
-		}
-	}()
+	serveErr := startServer(srv, logger, cancel)
 
 	// Separate metrics server when configured.
 	var metricsSrv *http.Server
@@ -304,7 +298,24 @@ func runServe(_ *cobra.Command, _ []string) error {
 		nbClient.Close()
 	}
 
-	return srvErr
+	return errors.Join(<-serveErr, srvErr)
+}
+
+// startServer serves in the background. A server that cannot run calls stop,
+// which begins the shutdown. The channel then holds the error, and is closed
+// once the server has ended.
+func startServer(srv *http.Server, logger *slog.Logger, stop func()) <-chan error {
+	failed := make(chan error, 1)
+	go func() {
+		defer close(failed)
+		logger.Info("starting server", "addr", srv.Addr)
+		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server error", "err", err)
+			failed <- fmt.Errorf("serve: %w", err)
+			stop()
+		}
+	}()
+	return failed
 }
 
 // setupNetbox creates the netbox enrichment client when enabled.
@@ -702,7 +713,7 @@ func setupRouter(
 	}
 
 	if !cfg.AuthEnabled {
-		logger.Warn("authentication is disabled — all endpoints are public")
+		logger.Warn("authentication is disabled — anyone can read and send logs, and admin changes are refused")
 	} else if !cfg.AuthReadEndpoints {
 		logger.Warn("read endpoints are unauthenticated — set auth_read_endpoints=true for production")
 	}

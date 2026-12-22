@@ -214,6 +214,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- A request stopped by the 30 second timeout is logged, and `serve` exits with an error when it cannot listen on its port
 - Password resets and deactivations report an error when the user's sessions could not be ended, and revoking an API key no longer answers "not found" when the database fails
 - Login while the LDAP directory is down says so, instead of "invalid username or password". Local accounts still log in
 - Python SDK: `logger.exception()` now sends the traceback, as the `exception` attr. A failed batch is sent once more instead of being dropped, and what is left at exit goes out in requests the server accepts. Entries the server would refuse are made to fit, since one of them took its whole batch with it. An `endpoint` that is not a URL raises `ValueError` instead of losing every log in silence, redirects are not followed, and `send_failed` counts entries, not batches

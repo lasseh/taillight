@@ -658,7 +658,7 @@ The router's `beforeEach` hook redirects unauthenticated users to `/login` unles
 
 Taillight supports three authentication configurations:
 
-1. **No auth** (`auth_enabled: false`) -- All endpoints are public. An anonymous user is injected into the context. Suitable for private networks only.
+1. **No auth** (`auth_enabled: false`) -- Reading and ingest are public, and admin changes are refused for everyone. An anonymous user is injected into the context. Suitable for private networks only.
 2. **Auth without read protection** (`auth_enabled: true`, `auth_read_endpoints: false`) -- Write and ingest endpoints require authentication. Read endpoints (GET) are public.
 3. **Full auth** (`auth_enabled: true`, `auth_read_endpoints: true`) -- All endpoints require authentication. This is the default and the recommendation for production.
 
