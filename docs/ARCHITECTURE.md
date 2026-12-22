@@ -238,7 +238,7 @@ Analysis feeds are `netlog`, `srvlog`, or `applog`, one per run; the combined `a
 
 ### Summary Scheduler
 
-When the notification engine is enabled, `scheduler.SummaryScheduler` runs on the same 60s tick and fires `summary_schedules` rows: periodic (daily/weekly/monthly) digests of log activity — top issues per feed, severity breakdowns — delivered through notification channels. Managed via `/api/v1/notifications/summaries` and the UI.
+When the notification engine is enabled, `scheduler.SummaryScheduler` runs on the same 60s tick, with the same firing window and double-fire guard, and fires `summary_schedules` rows: periodic (daily/weekly/monthly) digests of log activity — top issues per feed, severity breakdowns — delivered through notification channels. Managed via `/api/v1/notifications/summaries` and the UI.
 
 ### Clients
 

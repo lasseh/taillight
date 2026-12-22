@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -293,19 +294,19 @@ func (e *Engine) SendAnalysisReport(ctx context.Context, report model.AnalysisRe
 		if !ch.Enabled {
 			continue
 		}
-		e.safeSendToChannel(ctx, rule, ch, payload)
+		e.safeSendToChannel(ctx, rule, ch, payload) //nolint:errcheck // sendWithRetry logs every attempt
 	}
 }
 
 // SendSummary dispatches a summary report to the specified channels.
-func (e *Engine) SendSummary(ctx context.Context, report SummaryReport, channelIDs []int64) {
+func (e *Engine) SendSummary(ctx context.Context, report SummaryReport, channelIDs []int64) error {
 	e.cacheMu.RLock()
 	channels := e.resolveChannels(channelIDs)
 	e.cacheMu.RUnlock()
 
+	channels = slices.DeleteFunc(channels, func(ch Channel) bool { return !ch.Enabled })
 	if len(channels) == 0 {
-		e.logger.Warn("no channels for summary schedule", "schedule", report.Schedule.Name)
-		return
+		return errors.New("no enabled channel")
 	}
 
 	payload := Payload{
@@ -315,13 +316,19 @@ func (e *Engine) SendSummary(ctx context.Context, report SummaryReport, channelI
 		SummaryReport: &report,
 	}
 
+	// Send to the channels side by side: one that is down retries for minutes.
 	rule := Rule{Name: report.Schedule.Name}
-	for _, ch := range channels {
-		if !ch.Enabled {
-			continue
-		}
-		e.safeSendToChannel(ctx, rule, ch, payload)
+	errs := make([]error, len(channels))
+	var wg sync.WaitGroup
+	for i, ch := range channels {
+		wg.Go(func() {
+			if err := e.safeSendToChannel(ctx, rule, ch, payload); err != nil {
+				errs[i] = fmt.Errorf("channel %q: %w", ch.Name, err)
+			}
+		})
 	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // ValidateChannel validates a channel's config against its backend.
@@ -398,7 +405,7 @@ func (e *Engine) dispatchWorker(ctx context.Context) {
 				continue
 			}
 			e.wg.Go(func() {
-				e.safeSendToChannel(ctx, job.rule, ch, job.payload)
+				e.safeSendToChannel(ctx, job.rule, ch, job.payload) //nolint:errcheck // sendWithRetry logs every attempt
 			})
 		}
 	}
@@ -406,7 +413,7 @@ func (e *Engine) dispatchWorker(ctx context.Context) {
 
 // safeSendToChannel wraps sendWithRetry with panic recovery so that a
 // malformed template or nil-pointer dereference cannot kill a dispatch worker.
-func (e *Engine) safeSendToChannel(ctx context.Context, rule Rule, ch Channel, payload Payload) {
+func (e *Engine) safeSendToChannel(ctx context.Context, rule Rule, ch Channel, payload Payload) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			e.logger.Error("dispatch worker recovered from panic",
@@ -414,15 +421,17 @@ func (e *Engine) safeSendToChannel(ctx context.Context, rule Rule, ch Channel, p
 				"rule_id", rule.ID,
 				"panic", fmt.Sprintf("%v", r),
 			)
+			err = errors.New("send panicked")
 		}
 	}()
-	e.sendWithRetry(ctx, rule, ch, payload)
+	return e.sendWithRetry(ctx, rule, ch, payload)
 }
 
 // sendWithRetry attempts delivery, and on failure retries per retrySchedule.
 // Every attempt is logged to notification_log so operators can see the full
-// retry chain. The final outcome is counted in NotifSendAttemptsTotal.
-func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, payload Payload) {
+// retry chain. The final outcome is counted in NotifSendAttemptsTotal, and the
+// error is nil once the notification is delivered.
+func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, payload Payload) error {
 	// Gate the rate limiter once per notification — not per retry attempt — so a
 	// transient backend outage keeps its full retry budget and the circuit
 	// breaker can accumulate the consecutive failures it needs to trip. Charging
@@ -434,14 +443,14 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 		e.logger.Debug("notification rate limited", "channel_id", ch.ID, "rule_id", rule.ID)
 		reason := "rate limited"
 		e.recordLog(ctx, rule, ch, payload, "suppressed", &reason, SendResult{}, 1)
-		return
+		return errors.New(reason)
 	}
 
 	maxAttempts := len(retrySchedule) + 1
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 
 		status, result := e.attemptSend(ctx, rule, ch, payload)
@@ -454,7 +463,7 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 			}
 			metrics.NotifSendAttemptsTotal.WithLabelValues(outcome).Inc()
 			e.recordLog(ctx, rule, ch, payload, "sent", nil, result, attempt)
-			return
+			return nil
 
 		case attemptFailed, attemptSuppressed:
 			// Log this attempt, then either retry or give up. An open breaker
@@ -481,7 +490,7 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 					"rule_id", rule.ID,
 					"err", result.Error,
 				)
-				return
+				return result.Error
 			}
 
 			if attempt >= maxAttempts {
@@ -497,7 +506,7 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 					"attempts", attempt,
 					"err", result.Error,
 				)
-				return
+				return result.Error
 			}
 
 			delay := retrySchedule[attempt-1]
@@ -510,11 +519,12 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 			)
 			select {
 			case <-ctx.Done():
-				return
+				return result.Error
 			case <-time.After(delay):
 			}
 		}
 	}
+	return nil // not reached: the last attempt returns above
 }
 
 type attemptStatus int

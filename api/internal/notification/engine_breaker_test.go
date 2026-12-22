@@ -39,7 +39,7 @@ func TestSendWithRetry_OpenBreakerKeepsWaitingAlerts(t *testing.T) {
 
 		ch := Channel{ID: 51, Name: "w-outage", Type: ChannelTypeWebhook, Enabled: true}
 		for i := range int64(3) {
-			go e.sendWithRetry(t.Context(), Rule{ID: i + 1, Name: "r"}, ch, Payload{Kind: EventKindSrvlog, EventCount: 1})
+			go e.sendWithRetry(t.Context(), Rule{ID: i + 1, Name: "r"}, ch, Payload{Kind: EventKindSrvlog, EventCount: 1}) //nolint:errcheck // the log entries are asserted
 		}
 		time.Sleep(20 * time.Minute)
 

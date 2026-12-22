@@ -76,6 +76,13 @@ func TestScheduledPeriodEnd(t *testing.T) {
 			want:      time.Date(2026, time.June, 17, 9, 0, 0, 0, time.UTC),
 		},
 		{
+			name:      "before today's scheduled time it is yesterday's",
+			timezone:  "UTC",
+			timeOfDay: "09:00",
+			now:       time.Date(2026, time.June, 17, 6, 0, 0, 0, time.UTC),
+			want:      time.Date(2026, time.June, 16, 9, 0, 0, 0, time.UTC),
+		},
+		{
 			name:      "oslo summer time is UTC+2",
 			timezone:  "Europe/Oslo",
 			timeOfDay: "09:00",
@@ -142,8 +149,8 @@ func TestAnalysisSchedulerIsDue(t *testing.T) {
 	}{
 		{name: "daily fires at scheduled time", frequency: freqDaily, now: base, want: true},
 		{name: "daily fires within firing window", frequency: freqDaily, now: base.Add(3 * time.Minute), want: true},
-		{name: "daily fires at window edge", frequency: freqDaily, now: base.Add(analysisFiringWindow), want: true},
-		{name: "daily not due just past window", frequency: freqDaily, now: base.Add(analysisFiringWindow + time.Second), want: false},
+		{name: "daily fires at window edge", frequency: freqDaily, now: base.Add(firingWindow), want: true},
+		{name: "daily not due just past window", frequency: freqDaily, now: base.Add(firingWindow + time.Second), want: false},
 		{name: "daily not due before scheduled time", frequency: freqDaily, now: base.Add(-time.Minute), want: false},
 		{name: "weekly fires on matching day", frequency: freqWeekly, dayOfWeek: new(weekday), now: base, want: true},
 		{name: "weekly not due on other day", frequency: freqWeekly, dayOfWeek: new((weekday + 1) % 7), now: base, want: false},

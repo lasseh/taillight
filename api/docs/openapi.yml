@@ -2070,6 +2070,12 @@ paths:
                     type: boolean
         "400":
           $ref: "#/components/responses/BadRequest"
+        "502":
+          description: At least one channel did not take the summary, or none is enabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: Summary scheduler not enabled
           content:

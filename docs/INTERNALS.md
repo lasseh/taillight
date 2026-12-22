@@ -701,7 +701,7 @@ A single goroutine drains a queue of report IDs (`QueueDepth = 5`):
 
 ### Scheduler (`internal/scheduler`)
 
-`AnalysisScheduler` and `SummaryScheduler` both tick every 60 seconds. The analysis scheduler fires a schedule when the wall clock is within `[scheduled, scheduled+5m]` in the schedule's timezone, the frequency's day check passes, and `last_run_at` is older than half the period (double-fire guard). A failed enqueue leaves `last_run_at` unstamped so the next tick retries while still inside the firing window; `scheduledPeriodEnd` truncates to the scheduled minute so retries land on the same period (and therefore the same slug and duplicate-active key). Both schedulers take an injectable `now func() time.Time` clock, which is what the table-driven scheduler tests use to walk fake time.
+`AnalysisScheduler` and `SummaryScheduler` both tick every 60 seconds and share one rule (`due`). They fire a schedule when the wall clock is within `[scheduled, scheduled+5m]` in the schedule's timezone, the frequency's day check passes, and `last_run_at` is older than half the period (double-fire guard). The summary scheduler stamps `last_run_at` before it sends, and sends in the background, so a channel that is down does not hold up the other schedules; "send now" does not stamp it. A failed analysis enqueue leaves `last_run_at` unstamped so the next tick retries while still inside the firing window; `scheduledPeriodEnd` is the latest scheduled time that has passed, so retries land on the same period (and therefore the same slug and duplicate-active key). Both schedulers take an injectable `now func() time.Time` clock, which is what the table-driven scheduler tests use to walk fake time.
 
 ---
 

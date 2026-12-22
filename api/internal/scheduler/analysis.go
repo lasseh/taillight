@@ -11,12 +11,50 @@ import (
 	"github.com/lasseh/taillight/internal/model"
 )
 
-// analysisFiringWindow is the lateness tolerance applied to an analysis
-// schedule's scheduled_time. With a 60s tick and a 5min window, a queue-full
-// or duplicate-active retry has roughly five opportunities to succeed before
-// the period is missed. The summary scheduler uses an exact-minute match;
-// analysis tolerates retry because enqueues can transiently fail.
-const analysisFiringWindow = 5 * time.Minute
+// firingWindow is how late a schedule may still fire. With a 60s tick, a run
+// held up by another schedule, a restart or a failed enqueue has roughly five
+// opportunities before the period is missed.
+const firingWindow = 5 * time.Minute
+
+// lastTimeOfDay returns the latest moment at or before now at which the clock
+// in timezone shows timeOfDay.
+func lastTimeOfDay(now time.Time, timezone, timeOfDay string) (time.Time, error) {
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid timezone %q: %w", timezone, err)
+	}
+	hour, minute, err := model.ParseTimeOfDay(timeOfDay)
+	if err != nil {
+		return time.Time{}, err
+	}
+	local := now.In(loc)
+	at := time.Date(local.Year(), local.Month(), local.Day(), hour, minute, 0, 0, loc)
+	if at.After(now) {
+		at = time.Date(local.Year(), local.Month(), local.Day()-1, hour, minute, 0, 0, loc)
+	}
+	return at, nil
+}
+
+// due reports whether a schedule that last came up at the given time should
+// fire at now. It should when that is at most firingWindow ago, the weekday or
+// day of the month is right, and lastRun is older than half the period, which
+// prevents a double fire.
+func due(now, at time.Time, frequency string, dayOfWeek, dayOfMonth *int, lastRun *time.Time) bool {
+	if now.Sub(at) > firingWindow {
+		return false
+	}
+	switch frequency {
+	case freqWeekly:
+		if dayOfWeek == nil || int(at.Weekday()) != *dayOfWeek {
+			return false
+		}
+	case freqMonthly:
+		if dayOfMonth == nil || at.Day() != *dayOfMonth {
+			return false
+		}
+	}
+	return lastRun == nil || now.Sub(*lastRun) >= model.SchedulePeriod(frequency)/2
+}
 
 // AnalysisScheduleStore is the data access surface for the analysis scheduler.
 type AnalysisScheduleStore interface {
@@ -84,65 +122,24 @@ func (s *AnalysisScheduler) tick(ctx context.Context) {
 	}
 }
 
-// isDue checks whether a schedule should fire on this tick. Returns true when:
-//   - the current wall time is within [scheduled, scheduled+firingWindow] in the
-//     schedule's timezone,
-//   - the frequency-specific day check passes, and
-//   - last_run_at is older than half the period (prevents double-fire).
+// isDue checks whether a schedule should fire on this tick (see due).
 func (s *AnalysisScheduler) isDue(sched model.AnalysisSchedule) bool {
-	loc, err := time.LoadLocation(sched.Timezone)
+	now := s.now()
+	at, err := lastTimeOfDay(now, sched.Timezone, sched.TimeOfDay)
 	if err != nil {
-		s.logger.Error("invalid timezone", "schedule", sched.Name, "timezone", sched.Timezone, "err", err)
+		s.logger.Error("invalid schedule", "schedule", sched.Name, "err", err)
 		return false
 	}
-	hour, minute, err := model.ParseTimeOfDay(sched.TimeOfDay)
-	if err != nil {
-		s.logger.Error("invalid time_of_day", "schedule", sched.Name, "time_of_day", sched.TimeOfDay, "err", err)
-		return false
-	}
-
-	now := s.now().In(loc)
-	scheduled := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, loc)
-	if now.Before(scheduled) || now.Sub(scheduled) > analysisFiringWindow {
-		return false
-	}
-
-	switch sched.Frequency {
-	case freqWeekly:
-		if sched.DayOfWeek == nil || int(now.Weekday()) != *sched.DayOfWeek {
-			return false
-		}
-	case freqMonthly:
-		if sched.DayOfMonth == nil || now.Day() != *sched.DayOfMonth {
-			return false
-		}
-	}
-
-	if sched.LastRunAt != nil {
-		minInterval := model.SchedulePeriod(sched.Frequency) / 2
-		if now.Sub(*sched.LastRunAt) < minInterval {
-			return false
-		}
-	}
-
-	return true
+	return due(now, at, sched.Frequency, sched.DayOfWeek, sched.DayOfMonth, sched.LastRunAt)
 }
 
-// scheduledPeriodEnd returns the period_end for a schedule firing today: the
-// scheduled wall-clock time in the schedule's timezone, expressed in UTC and
-// truncated to the minute. Used so retries within the firing window all land
-// on the same period_end (and therefore the same slug + duplicate-active key).
+// scheduledPeriodEnd returns the period_end for a firing of sched at now: the
+// latest scheduled wall-clock time in the schedule's timezone, in UTC. Used so
+// retries within the firing window all land on the same period_end (and
+// therefore the same slug + duplicate-active key).
 func scheduledPeriodEnd(sched model.AnalysisSchedule, now time.Time) (time.Time, error) {
-	loc, err := time.LoadLocation(sched.Timezone)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid timezone %q: %w", sched.Timezone, err)
-	}
-	hour, minute, err := model.ParseTimeOfDay(sched.TimeOfDay)
-	if err != nil {
-		return time.Time{}, err
-	}
-	local := now.In(loc)
-	return time.Date(local.Year(), local.Month(), local.Day(), hour, minute, 0, 0, loc).UTC().Truncate(time.Minute), nil
+	at, err := lastTimeOfDay(now, sched.Timezone, sched.TimeOfDay)
+	return at.UTC(), err
 }
 
 // scheduledReport builds the report request a firing of sched at now

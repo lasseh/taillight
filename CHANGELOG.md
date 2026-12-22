@@ -210,6 +210,9 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- A summary digest is no longer skipped for the day because another digest was still being sent, or the server was restarting, in the minute it was due: digests may start up to 5 minutes late, and a channel that is down holds up neither other digests nor the digest's other channels
+- "Send now" on a digest no longer cancels the next scheduled one, and says so when a channel did not take it (`502`, `delivery_failed`) instead of always answering success
+- "Run now" on an analysis schedule before its time of day covers the period up to yesterday's scheduled time, not one that ends in the future
 - A short channel outage no longer drops alerts. When several alerts failed at once, the channel's circuit breaker opened and every alert waiting for a retry, or arriving in the next minute, was given up although the retry schedule had minutes left. They now wait for their next retry
 - "Last 1h", "Last 24h" and the other ranges on Home, the hosts page and the summary digests cover the whole range. They used to start at the first full hour, so at 18:14 "last 1h" showed 14 minutes of events against a full previous hour, and a host whose events were older than that was missing from the 1h host list
 - After the database connection drops, the live feed and the notification rules also get rows that committed late with a lower ID than one already sent, and every missed row instead of the first 10,000. No row is sent twice
