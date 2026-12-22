@@ -33,7 +33,7 @@ func (s *applogStub) GetAppLogServiceStats(context.Context, model.AnalysisScope,
 	return s.stats, nil
 }
 
-func (s *applogStub) GetAppLogTopTemplates(_ context.Context, _ time.Time, services []string, _, _ int) ([]model.AppLogTemplate, error) {
+func (s *applogStub) GetAppLogTopTemplates(_ context.Context, _, _ time.Time, services []string, _, _ int) ([]model.AppLogTemplate, error) {
 	s.gotTopServices = services
 	return s.top, nil
 }
@@ -42,7 +42,7 @@ func (s *applogStub) GetAppLogNewTemplates(context.Context, model.AnalysisScope,
 	return s.newTmpl, s.fail
 }
 
-func (s *applogStub) GetAppLogTemplateSamples(_ context.Context, _ time.Time, keys []model.AppLogTemplateKey, _ int) (map[model.AppLogTemplateKey]model.AppLogSample, error) {
+func (s *applogStub) GetAppLogTemplateSamples(_ context.Context, _, _ time.Time, keys []model.AppLogTemplateKey, _ int) (map[model.AppLogTemplateKey]model.AppLogSample, error) {
 	s.gotSampleKeys = keys
 	return s.samples, s.fail
 }
@@ -200,10 +200,10 @@ func TestGatherAppLogPropagatesDeadContext(t *testing.T) {
 	}
 }
 
-// TestGatherAppLogFloorsWindowToTheHour pins the whole-hour window: the
-// aggregate cannot split an hour, so the raw-row queries must start on the
-// same boundary and the per-day rate must use the window actually read.
-func TestGatherAppLogFloorsWindowToTheHour(t *testing.T) {
+// TestGatherAppLogRoundsWindowToTheHour pins the whole-hour window: the
+// aggregate cannot split an hour, so the raw-row queries must start and end on
+// the same boundaries and the per-day rate must use the window actually read.
+func TestGatherAppLogRoundsWindowToTheHour(t *testing.T) {
 	store := rankingFixture()
 	a := &Analyzer{store: store, logger: discardLogger()}
 	end := time.Date(2026, 9, 2, 10, 37, 0, 0, time.UTC)
@@ -214,9 +214,22 @@ func TestGatherAppLogFloorsWindowToTheHour(t *testing.T) {
 	if want := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC); !data.PeriodStart.Equal(want) {
 		t.Errorf("PeriodStart = %v, want %v", data.PeriodStart, want)
 	}
-	// spiky: 50 errors over 24h37m is 48.8/day, not 50.
-	if got := data.Ranked[1].CurrentPerDay.Error; got < 48.7 || got > 48.9 {
-		t.Errorf("per-day error rate over the floored window = %.2f, want ~48.8", got)
+	if want := time.Date(2026, 9, 2, 11, 0, 0, 0, time.UTC); !data.PeriodEnd.Equal(want) {
+		t.Errorf("PeriodEnd = %v, want %v", data.PeriodEnd, want)
+	}
+	// spiky: 50 errors over 25h is 48/day, not 50.
+	if got := data.Ranked[1].CurrentPerDay.Error; got < 47.9 || got > 48.1 {
+		t.Errorf("per-day error rate over the rounded window = %.2f, want 48", got)
+	}
+
+	// The current hour has not ended yet, so the window ends now.
+	now := time.Now().UTC()
+	data, err = a.gatherAppLog(context.Background(), model.AnalysisScope{Feed: model.AnalysisFeedApplog}, time.Hour, now)
+	if err != nil {
+		t.Fatalf("gatherAppLog: %v", err)
+	}
+	if data.PeriodEnd.After(time.Now()) {
+		t.Errorf("PeriodEnd = %v is in the future", data.PeriodEnd)
 	}
 }
 

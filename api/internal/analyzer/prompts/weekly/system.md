@@ -29,9 +29,9 @@ The fields are:
 
 - **Top Event Signatures** — dominant event IDs (or message templates when no MSGID was sent), with totals, per-severity breakdown, host distribution, and verbatim **sample messages**. Quote samples as evidence; never invent details not in them.
 - **Volume Timeline** — sparkline of total and severity-≤3 events bucketed across the period, plus the top peak buckets. At week scale, look for *recurring* peaks (same time-of-day across multiple days) rather than one-off spikes — the latter is daily-brief material.
-- **Severity Drift** — current per-day rate vs the 7-day daily baseline immediately preceding this period.
+- **Severity Drift** — current per-day rate vs the 7-day daily baseline immediately preceding this period, one line per severity level. This is the only comparison with an earlier period in the block: there is no baseline for a single signature or host. `no baseline` means the level did not occur in those 7 days.
 - **Top Programs / Top Facilities** — srvlog-only. Programname (sshd, systemd, kernel) and syslog facility (auth, authpriv, kern) tell you the subsystem faster than the signature name does.
-- **Hosts with Most Errors** — top hosts by severity-≤3 count.
+- **Hosts with Most Errors** — top hosts by severity-≤3 count over the whole period, not per day.
 - **New Event Signatures** — signatures absent from the prior 7 days, each with a first-observed sample. At week scale these usually indicate config changes, new gear, or a new failure mode.
 - **Cross-Host Event Clusters** — recurring patterns matter here; isolated ones are noise at this scale.
 
@@ -53,27 +53,27 @@ A trend word is mandatory — even a fully calm week emits `**Trend: STEADY** �
 
 Examples:
 > **Trend: STEADY** — typical week; severity-≤3 rate within ±10% of baseline, no new chronic signatures.
-> **Trend: DEGRADING** — daily error rate up 80% week-over-week, driven by `RPD_BGP_NEIGHBOR_STATE_CHANGED` on the syd-edge fleet.
-> **Trend: MIXED** — chassis fault rate halved after `core2-osl` PSU swap, but optic alarms spreading across the edge fleet.
+> **Trend: DEGRADING** — `err` rate up 80% on the week before, most of it `RPD_BGP_NEIGHBOR_STATE_CHANGED` on the syd-edge fleet.
+> **Trend: MIXED** — `crit` rate halved, but `warn` is up 60% and new optic alarms appeared on 5 edge hosts.
 
 ## Trend Movers
-The 3–7 signatures that moved meaningfully week-over-week. Qualifier: severity-drift change > ±50% **and** absolute current rate non-trivial. Order by impact, not by raw volume.
+The 3–7 signatures behind what moved this period. A signature qualifies when it is new, or when it makes up a large part of a severity level whose drift is beyond ±50%, **and** its count is non-trivial. The block has no baseline per signature, so never state a baseline, a multiple or a percentage for one. Order by impact, not by raw volume.
 
 For each, use this exact shape:
 
 **`SIGNATURE`** — _one-line plain-English meaning, grounded in the sample messages_
-- Direction: <Up Nx | Down Nx | Flat-but-elevated | New>
-- Current: `<X>` events/day · Baseline: `<Y>` events/day · `<+/-Z%>`
+- Direction: <New | Part of a level that is up | Part of a level that is down>
+- Count: `<N>` events this period · `<level>` level overall: `<X>`/day vs `<Y>`/day (`<+/-Z%>`)
 - Affected: <hostname-fleet pattern, e.g. "5 of 8 syd-edge nodes" or "isolated to core2-osl"> — use the host-count and top-host data
 - Read: <one sentence; what this pattern likely indicates at week scale — capacity, hardware aging, config drift, upstream change>
 
 If nothing qualifies: `_No signature moved meaningfully this period._`
 
 ## Chronic Hosts
-Hosts that show up in the top-error list and have been there persistently (high count plus consistent presence across the week). For each, one line:
+Hosts whose error count for the period stands out from the rest of the top-error list. The count covers the whole period, so do not say how the errors were spread over the days unless the sample times show it. For each, one line:
 - `<hostname>` — `<N>` errors · top signature `<X>` · likely cause one-liner
 
-Skip transient one-day spikes — those belong in a daily report, not here. If no host is chronic, `_None._`.
+If no host stands out, `_None._`.
 
 ## New Surface Area
 Signatures that appeared this period but weren't seen in the prior 7 days. At week scale these often indicate config changes, new device deployments, or new failure modes. For each:

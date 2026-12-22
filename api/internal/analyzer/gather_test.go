@@ -68,7 +68,7 @@ func (s stubStore) GetAppLogServiceStats(context.Context, model.AnalysisScope, t
 	return nil, nil
 }
 
-func (s stubStore) GetAppLogTopTemplates(context.Context, time.Time, []string, int, int) ([]model.AppLogTemplate, error) {
+func (s stubStore) GetAppLogTopTemplates(context.Context, time.Time, time.Time, []string, int, int) ([]model.AppLogTemplate, error) {
 	return nil, nil
 }
 
@@ -76,7 +76,7 @@ func (s stubStore) GetAppLogNewTemplates(context.Context, model.AnalysisScope, t
 	return nil, nil
 }
 
-func (s stubStore) GetAppLogTemplateSamples(context.Context, time.Time, []model.AppLogTemplateKey, int) (map[model.AppLogTemplateKey]model.AppLogSample, error) {
+func (s stubStore) GetAppLogTemplateSamples(context.Context, time.Time, time.Time, []model.AppLogTemplateKey, int) (map[model.AppLogTemplateKey]model.AppLogSample, error) {
 	return nil, nil
 }
 
@@ -417,5 +417,54 @@ func TestGatherCapsNewMsgIDs(t *testing.T) {
 	}
 	if data.NewMsgIDs[0] != "ZZ_CHASSIS_ALARM" {
 		t.Errorf("first new signature = %q, want the alert-severity one", data.NewMsgIDs[0])
+	}
+}
+
+// untilStore records the end of the window each run queries.
+type untilStore struct {
+	stubStore
+	until *time.Time
+}
+
+func (s untilStore) GetTopMsgIDs(_ context.Context, scope model.AnalysisScope, _ time.Time, _ int) ([]model.MsgIDCount, error) {
+	*s.until = scope.Until
+	return nil, nil
+}
+
+// TestRunReadsTheRequestedWindow runs a report whose window ended hours ago,
+// as one that waited in the queue does.
+func TestRunReadsTheRequestedWindow(t *testing.T) {
+	srv := newFakeOllamaServer()
+	defer srv.Close()
+	end := time.Now().UTC().Add(-5 * time.Hour).Truncate(time.Minute)
+	var until time.Time
+	a := New(untilStore{until: &until}, ollama.New(srv.srv.URL, 5*time.Second), Config{Model: "test"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	res, err := a.Run(t.Context(), RunParams{Feed: feedSrvlog, Period: time.Hour, PeriodEnd: end, Mode: modeDaily})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !until.Equal(end) || !res.PeriodEnd.Equal(end) || !res.PeriodStart.Equal(end.Add(-time.Hour)) {
+		t.Errorf("queried until %v, reported %v to %v; want the hour up to %v", until, res.PeriodStart, res.PeriodEnd, end)
+	}
+}
+
+// TestSparklinesShowQuietBuckets leaves a hole in the rows and expects it as
+// empty cells, not as two neighbouring bars.
+func TestSparklinesShowQuietBuckets(t *testing.T) {
+	since := time.Date(2026, 6, 17, 6, 20, 0, 0, time.UTC)
+	rows := []model.AnalysisVolumeBucket{
+		{Bucket: since.Truncate(time.Hour), Total: 8, ErrorCount: 8},
+		{Bucket: since.Truncate(time.Hour).Add(4 * time.Hour), Total: 8},
+	}
+	total, errs := sparklines(rows, since, since.Add(5*time.Hour), 60)
+	if want := "█   █ "; total != want {
+		t.Errorf("total = %q, want %q", total, want)
+	}
+	if want := "█     "; errs != want {
+		t.Errorf("errors = %q, want %q", errs, want)
+	}
+	if total, errs := sparklines(nil, since, since.Add(time.Hour), 60); total != "" || errs != "" {
+		t.Errorf("no rows = %q, %q; want neither, so an empty window stays empty", total, errs)
 	}
 }

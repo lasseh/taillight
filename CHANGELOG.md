@@ -210,6 +210,9 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- AI reports cover the window on their label. A report that waited in the queue, or was started with "Run now", analysed the window that ended when it ran
+- AI reports: a cross-host cluster is one signature sent by several hosts in the same 5 minutes. Any 5 minutes with events from two hosts used to be reported as hosts firing the same signature
+- AI reports: hours without events show as gaps in the volume timeline, a severity level with no events in the baseline reads "no baseline" instead of "+0.0%", times are UTC as labelled, and the prompts no longer ask the model for per-signature and per-template baselines that it is not given
 - A summary digest is no longer skipped for the day because another digest was still being sent, or the server was restarting, in the minute it was due: digests may start up to 5 minutes late, and a channel that is down holds up neither other digests nor the digest's other channels
 - "Send now" on a digest no longer cancels the next scheduled one, and says so when a channel did not take it (`502`, `delivery_failed`) instead of always answering success
 - "Run now" on an analysis schedule before its time of day covers the period up to yesterday's scheduled time, not one that ends in the future

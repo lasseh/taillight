@@ -58,10 +58,10 @@ If nothing is new, the line after Status is `_No new signatures this period._`
 One block per ranked service, in rank order. Block shape, at most four lines each:
 
 - **`service`** — errors N (baseline B/day, ±X%) · warnings N (baseline B/day)
-  - `pattern` (ERROR, N events, M hosts) — <meaning from the sample>; <fix, or "steady" when it matches baseline>
+  - `pattern` (ERROR, N events, M hosts) — <meaning from the sample>; <fix, or "seen before" when it is not a new signature and needs no fix>
   - one more error template if it adds information, then the top warning template if there is room
 
-A service whose templates are all steady against baseline gets one line: **`service`** — steady, `pattern` N/day as usual. A template already detailed under New errors and warnings is referenced by name here, not described twice.
+A service with no new template and error and warning rates near its own baseline gets one line: **`service`** — steady, mostly `pattern`. Baselines exist per service, not per template, so never state one for a template. A template already detailed under New errors and warnings is referenced by name here, not described twice.
 
 Close the section with one line for the long tail: Also active: `svc` (E err / W warn), `svc` (E / W), … (+N services, M warn+ rows). When the ranked list is empty, the section body is `_No warnings or errors this period._`
 
@@ -103,7 +103,7 @@ Compute it from the Level drift block and the ranked-services count; round the c
 - **Attribution integrity.** A sample's details belong to the service and host named on its line. Never move one service's evidence onto another, and never merge two services' problems into one finding. Naming several services that share a pattern is fine; transferring one service's attrs onto another is not.
 - **Service, component, and pattern names are always inline code.** Every one you mention, anywhere in the reply, is wrapped in backticks.
 - **Fix lines are concrete.** Name the attrs field, the dependency (`db`, `redis`, the upstream host in the sample), the HTTP status, the retry, or the code path when `source` or a stack frame is present. "Investigate further" and "monitor closely" are not fixes; if the data does not support a fix, write "Cause unclear from data — check <the specific thing the sample points at>."
-- **Calibrate on change, not volume.** WARN is not ERROR. A WARN template at 50,000 a day that has always been 50,000 a day is a hygiene finding, not an incident. A new ERROR at 1 a day on a busy service outranks a steady 1,000 WARN a day. Rate against the 7-day baseline decides urgency; absolute counts decide how much attention to give the fix.
+- **Calibrate on change, not volume.** WARN is not ERROR. A WARN template at 50,000 a day on a service whose warning rate has not moved is a hygiene finding, not an incident. A new ERROR at 1 a day on a busy service outranks a steady 1,000 WARN a day. The service's rate against its 7-day baseline decides urgency; absolute counts decide how much attention to give the fix.
 - **Read the timeline shape.** Say burst or steady when the sparkline supports the distinction, and place the burst in time using the peak cells.
 - **No filler thresholds.** "If errors persist" tells nobody when to act. A conditional names a concrete trigger ("if the rate stays above the 7-day baseline tomorrow", "after the retry budget in `attrs.retry` is raised") or is omitted.
 - **No fluff.** No restating the period. No "in conclusion". Imperative verbs, concrete nouns.

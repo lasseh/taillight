@@ -160,6 +160,29 @@ func sparkline(counts []int64) string {
 	return b.String()
 }
 
+// sparklines renders the total and the error count per bucket between since and
+// until. The store returns only buckets that hold events, so the missing ones
+// are drawn as empty cells here: without them an outage in the night
+// disappears and the traffic around it looks steady. No rows at all give "".
+func sparklines(rows []model.AnalysisVolumeBucket, since, until time.Time, bucketMinutes int) (total, errs string) {
+	if len(rows) == 0 {
+		return "", ""
+	}
+	byStart := make(map[int64]model.AnalysisVolumeBucket, len(rows))
+	for _, b := range rows {
+		byStart[b.Bucket.Unix()] = b
+	}
+	step := time.Duration(bucketMinutes) * time.Minute
+	var totals, errCounts []int64
+	// Truncate and time_bucket both align steps of up to a day to UTC midnight.
+	for at := since.Truncate(step); at.Before(until); at = at.Add(step) {
+		b := byStart[at.Unix()]
+		totals = append(totals, b.Total)
+		errCounts = append(errCounts, b.ErrorCount)
+	}
+	return sparkline(totals), sparkline(errCounts)
+}
+
 // topPeakBuckets returns up to n bucket descriptions sorted by error count
 // descending (then total descending as tiebreaker). Peaks are formatted as
 // e.g. "03:00 (240 err / 1200 total)" using bucketTimeFormat to keep the
@@ -273,6 +296,7 @@ func (a *Analyzer) gather(ctx context.Context, scope model.AnalysisScope, period
 	periodStart := periodEnd.Add(-period)
 	// Baseline = 7 days immediately preceding the current period.
 	baselineStart := periodStart.Add(-7 * 24 * time.Hour)
+	scope.Until = periodEnd
 
 	feed := scope.Feed
 	data := analysisData{
@@ -398,17 +422,8 @@ func (a *Analyzer) gather(ctx context.Context, scope model.AnalysisScope, period
 	if err != nil {
 		return data, err
 	}
-	if len(data.VolumeTimeline) > 0 {
-		totals := make([]int64, len(data.VolumeTimeline))
-		errs := make([]int64, len(data.VolumeTimeline))
-		for i, b := range data.VolumeTimeline {
-			totals[i] = b.Total
-			errs[i] = b.ErrorCount
-		}
-		data.VolumeSparkline = sparkline(totals)
-		data.ErrorSparkline = sparkline(errs)
-		data.VolumePeaks = topPeakBuckets(data.VolumeTimeline, 3, peakTimeFormat(bucketMinutes))
-	}
+	data.VolumeSparkline, data.ErrorSparkline = sparklines(data.VolumeTimeline, periodStart, periodEnd, bucketMinutes)
+	data.VolumePeaks = topPeakBuckets(data.VolumeTimeline, 3, peakTimeFormat(bucketMinutes))
 
 	// Program + facility breakdowns are srvlog-only signals. The store
 	// returns nil for netlog so calling unconditionally would also work,

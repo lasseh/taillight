@@ -218,7 +218,7 @@ type AnalysisReportSummary struct {
 	CompletedAt      *time.Time `json:"completed_at,omitempty"`
 }
 
-// AnalysisScope is the (feed, hosts, services) triple that selects which
+// AnalysisScope is the feed, hosts, services and end time that select which
 // events an analyzer query reads from. Replacing a bare `feed string`
 // parameter with this struct keeps the analyzer Store interface stable as
 // new dimensions get added.
@@ -231,6 +231,7 @@ type AnalysisScope struct {
 	Feed     string
 	Hosts    []string
 	Services []string
+	Until    time.Time // rows received from this moment on are left out; zero means no limit.
 }
 
 // IsAllHosts reports whether the scope applies to every host on the feed
@@ -381,9 +382,9 @@ type SeverityComparison struct {
 	Levels []SeverityLevelComparison `json:"levels"`
 }
 
-// EventCluster represents a time window with correlated events across hosts.
-// Hosts and MsgIDs hold the busiest names only; HostCount and MsgIDCount are
-// the true number of distinct names in the window.
+// EventCluster is a time window in which several hosts sent the same event
+// signature, the one name in MsgIDs. Hosts holds the busiest names only;
+// HostCount is the true number of distinct hosts.
 type EventCluster struct {
 	Bucket     time.Time `json:"bucket"`
 	Hosts      []string  `json:"hosts"`

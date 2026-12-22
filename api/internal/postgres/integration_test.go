@@ -1613,11 +1613,11 @@ func TestIntegration_GetNewMsgIDs(t *testing.T) {
 	}
 }
 
-// TestIntegration_GetEventClustersRanksByCount checks a bucket holding 5000
-// one-event hosts and signatures whose names sort first: the busy real hosts
-// still lead each list, the lists stop at the name limit, the counts cover
-// every distinct name, and rows before the window are left out.
-func TestIntegration_GetEventClustersRanksByCount(t *testing.T) {
+// TestIntegration_GetEventClusters checks that a cluster is one signature sent
+// by several hosts in one window. 5000 one-event hosts whose names sort first
+// must not hide the busy real ones, a recurring signature leaves room for the
+// others, and rows before the window are left out.
+func TestIntegration_GetEventClusters(t *testing.T) {
 	pool := testPool(t)
 	store := NewStore(pool)
 	ctx := context.Background()
@@ -1629,41 +1629,152 @@ func TestIntegration_GetEventClustersRanksByCount(t *testing.T) {
 			since := bucket.Add(2 * time.Minute)
 			inWindow := bucket.Add(3 * time.Minute)
 
-			// host and msgid are SQL expressions over g, the series counter.
+			// host is an SQL expression over g, the series counter.
 			seed := func(at time.Time, host, msgid string, n int) {
 				t.Helper()
 				//nolint:gosec // test-only literals, not user input
 				query := fmt.Sprintf(`INSERT INTO %s_events (received_at, reported_at, hostname, fromhost_ip, msgid, severity, facility, message)
-					SELECT $1, $1, %s, '10.0.0.1'::inet, %s, 6, 1, 'x' FROM generate_series(1, $2::int) g`, feed, host, msgid)
-				if _, err := pool.Exec(ctx, query, at, n); err != nil {
+					SELECT $1, $1, %s, '10.0.0.1'::inet, $3, 6, 1, 'x' FROM generate_series(1, $2::int) g`, feed, host)
+				if _, err := pool.Exec(ctx, query, at, n, msgid); err != nil {
 					t.Fatalf("seed %s: %v", host, err)
 				}
 			}
-			seed(inWindow, "'a-spoof-' || lpad(g::text, 4, '0')", "'A_SPOOF_' || lpad(g::text, 4, '0')", 5000)
-			seed(inWindow, "'zz-core-1'", "'ZZ_LINK_DOWN'", 30)
-			seed(inWindow, "'zz-core-3'", "'ZZ_OSPF_DOWN'", 20)
-			seed(inWindow, "'zz-core-2'", "'ZZ_BGP_DOWN'", 20)
+			seed(inWindow, "'a-spoof-' || lpad(g::text, 4, '0')", "LINK_DOWN", 5000)
+			seed(inWindow, "'zz-core-1'", "LINK_DOWN", 30)
+			seed(inWindow, "'zz-core-3'", "LINK_DOWN", 20)
+			seed(inWindow, "'zz-core-2'", "LINK_DOWN", 20)
 			// Same bucket, before the window: must not count or rank.
-			seed(bucket.Add(time.Minute), "'zz-early'", "'ZZ_EARLY'", 100)
+			seed(bucket.Add(time.Minute), "'zz-early'", "LINK_DOWN", 100)
+			// Different signatures on different hosts in one window: no cluster.
+			seed(inWindow, "'zz-login'", "UI_LOGIN", 500)
+			seed(inWindow, "'zz-trap'", "SNMP_TRAP", 500)
+			// Two hosts sending the same signature in ten windows in a row.
+			for i := range 10 {
+				at := inWindow.Add(time.Duration(i+1) * 5 * time.Minute)
+				seed(at, "'zz-cron-1'", "CRON", 200)
+				seed(at, "'zz-cron-2'", "CRON", 200)
+			}
+			seed(inWindow, "'zz-ntp-' || g", "NTP_LOST", 2)
 
 			got, err := store.GetEventClusters(ctx, model.AnalysisScope{Feed: feed}, since, 5, 5)
 			if err != nil {
 				t.Fatalf("GetEventClusters: %v", err)
 			}
-			if len(got) != 1 {
-				t.Fatalf("got %d clusters (%+v), want 1", len(got), got)
+			var signatures []string
+			for _, c := range got {
+				signatures = append(signatures, c.MsgIDs...)
+			}
+			if want := []string{"LINK_DOWN", "CRON", "CRON", "CRON", "NTP_LOST"}; !slices.Equal(signatures, want) {
+				t.Fatalf("clusters = %v, want %v", signatures, want)
 			}
 			c := got[0]
-			if !c.Bucket.Equal(bucket) || c.Total != 5070 || c.HostCount != 5003 || c.MsgIDCount != 5003 {
-				t.Errorf("cluster bucket=%v total=%d hosts=%d msgids=%d, want %v 5070 5003 5003", c.Bucket, c.Total, c.HostCount, c.MsgIDCount, bucket)
+			if !c.Bucket.Equal(bucket) || c.Total != 5070 || c.HostCount != 5003 || c.MsgIDCount != 1 {
+				t.Errorf("cluster bucket=%v total=%d hosts=%d msgids=%d, want %v 5070 5003 1", c.Bucket, c.Total, c.HostCount, c.MsgIDCount, bucket)
 			}
 			wantHosts := []string{"zz-core-1", "zz-core-2", "zz-core-3", "a-spoof-0001", "a-spoof-0002"}
 			if !slices.Equal(c.Hosts, wantHosts) {
 				t.Errorf("hosts = %v, want %v", c.Hosts, wantHosts)
 			}
-			wantMsgIDs := []string{"ZZ_LINK_DOWN", "ZZ_BGP_DOWN", "ZZ_OSPF_DOWN", "A_SPOOF_0001", "A_SPOOF_0002"}
-			if !slices.Equal(c.MsgIDs, wantMsgIDs) {
-				t.Errorf("msgids = %v, want %v", c.MsgIDs, wantMsgIDs)
+		})
+	}
+}
+
+// TestIntegration_AnalysisQueriesStopAtUntil puts one event inside the window
+// and one after its end, and checks that no analysis query counts the second.
+func TestIntegration_AnalysisQueriesStopAtUntil(t *testing.T) {
+	pool := testPool(t)
+	store := NewStore(pool)
+	ctx := context.Background()
+	until := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	since, baseline := until.Add(-3*time.Hour), until.Add(-24*time.Hour)
+	inside, after := until.Add(-30*time.Minute), until.Add(30*time.Minute)
+
+	check := func(t *testing.T, name string, got int64, err error) {
+		t.Helper()
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if got != 1 {
+			t.Errorf("%s counts %d events, want the 1 inside the window", name, got)
+		}
+	}
+
+	for _, feed := range syslogFeeds {
+		for _, hosts := range [][]string{nil, {"host-a", "host-b"}} {
+			t.Run(fmt.Sprintf("%s %v", feed, hosts), func(t *testing.T) {
+				truncate(t, pool, "netlog_events", "srvlog_events")
+				insertSyslogEvent(t, pool, feed, inside, "host-a", "IN", 3, "inside")
+				insertSyslogEvent(t, pool, feed, after, "host-a", "IN", 3, "after")
+				insertSyslogEvent(t, pool, feed, after, "host-b", "AFTER", 3, "after")
+				scope := model.AnalysisScope{Feed: feed, Hosts: hosts, Until: until}
+
+				top, err := store.GetTopMsgIDs(ctx, scope, since, 10)
+				if len(top) == 1 {
+					check(t, "GetTopMsgIDs severities", top[0].SeverityCounts[3], err)
+					check(t, "GetTopMsgIDs hosts", top[0].TopHosts[0].Count, err)
+				}
+				check(t, "GetTopMsgIDs signatures", int64(len(top)), err)
+				sev, err := store.GetSeverityComparison(ctx, scope, since, baseline)
+				if len(sev.Levels) != 1 {
+					t.Fatalf("GetSeverityComparison levels = %+v, want 1", sev.Levels)
+				}
+				check(t, "GetSeverityComparison", int64(sev.Levels[0].Current), err)
+				errHosts, err := store.GetTopErrorHosts(ctx, scope, since, 10)
+				check(t, "GetTopErrorHosts", int64(len(errHosts)), err)
+				fresh, err := store.GetNewMsgIDs(ctx, scope, since, baseline)
+				check(t, "GetNewMsgIDs", int64(len(fresh)), err)
+				clusters, err := store.GetEventClusters(ctx, scope, since, 24*60, 5)
+				if err != nil || len(clusters) != 0 {
+					t.Errorf("GetEventClusters = %+v, %v; want none", clusters, err)
+				}
+				samples, err := store.GetMsgIDSamples(ctx, scope, since, []string{"IN", "AFTER"}, 5)
+				check(t, "GetMsgIDSamples", int64(len(samples["IN"])+len(samples["AFTER"])), err)
+				timeline, err := store.GetVolumeTimeline(ctx, scope, since, until, 60)
+				check(t, "GetVolumeTimeline", int64(len(timeline)), err)
+				if feed == "srvlog" {
+					fac, err := store.GetTopFacilities(ctx, scope, since, 10)
+					if len(fac) != 1 {
+						t.Fatalf("GetTopFacilities = %+v, want 1", fac)
+					}
+					check(t, "GetTopFacilities", fac[0].Count, err)
+				}
+			})
+		}
+	}
+
+	for _, services := range [][]string{nil, {"api", "late"}} {
+		t.Run(fmt.Sprintf("applog %v", services), func(t *testing.T) {
+			truncate(t, pool, "applog_events")
+			insertAppLogEvent(t, pool, inside, "api", "", "h", "WARN", "queue full", "")
+			insertAppLogEvent(t, pool, after, "api", "", "h", "WARN", "queue full", "")
+			insertAppLogEvent(t, pool, after, "late", "", "h", "ERROR", "boom", "")
+			scope := model.AnalysisScope{Feed: "applog", Services: services, Until: until}
+			names := []string{"api", "late"}
+
+			stats, err := store.GetAppLogServiceStats(ctx, scope, since, baseline)
+			if len(stats) != 1 {
+				t.Fatalf("GetAppLogServiceStats = %+v, want api only", stats)
+			}
+			check(t, "GetAppLogServiceStats", stats[0].Current.Total, err)
+			top, err := store.GetAppLogTopTemplates(ctx, since, until, names, 5, 5)
+			if len(top) != 1 {
+				t.Fatalf("GetAppLogTopTemplates = %+v, want 1", top)
+			}
+			check(t, "GetAppLogTopTemplates", top[0].Count, err)
+			fresh, err := store.GetAppLogNewTemplates(ctx, scope, since, baseline)
+			if len(fresh) != 1 {
+				t.Fatalf("GetAppLogNewTemplates = %+v, want 1", fresh)
+			}
+			check(t, "GetAppLogNewTemplates", fresh[0].Count, err)
+			samples, err := store.GetAppLogTemplateSamples(ctx, since, until, []model.AppLogTemplateKey{top[0].AppLogTemplateKey}, 100)
+			if got := samples[top[0].AppLogTemplateKey].ReceivedAt; err != nil || !got.Equal(inside) {
+				t.Errorf("GetAppLogTemplateSamples = %v, %v; want the row at %v", got, err, inside)
+			}
+			timeline, err := store.GetAppLogVolumeTimeline(ctx, scope, since, until, 60)
+			check(t, "GetAppLogVolumeTimeline", int64(len(timeline)), err)
+			hygiene, err := store.GetAppLogHygiene(ctx, scope, since, 0.5, 1, 5)
+			check(t, "GetAppLogHygiene", hygiene.WarnPlusRows, err)
+			if len(hygiene.Dominant) == 1 {
+				check(t, "GetAppLogHygiene dominant", hygiene.Dominant[0].Count, err)
 			}
 		})
 	}
@@ -1740,16 +1851,16 @@ func TestIntegration_AnalysisQueriesHaveNoCTEScan(t *testing.T) {
 		{"netlog all hosts", model.AnalysisScope{Feed: "netlog"}},
 		{"netlog scoped", model.AnalysisScope{Feed: "netlog", Hosts: []string{"host-a"}}},
 		{"srvlog all hosts", model.AnalysisScope{Feed: "srvlog"}},
-		{"srvlog scoped", model.AnalysisScope{Feed: "srvlog", Hosts: []string{"host-a"}}},
+		{"srvlog scoped", model.AnalysisScope{Feed: "srvlog", Hosts: []string{"host-a"}, Until: now}},
 	} {
 		for _, q := range []struct {
 			name string
 			sql  string
 			args []any
 		}{
-			{"topErrorHostsQuery", topErrorHostsQuery(tc.scope), appendHostsArg([]any{since, 15}, tc.scope)},
-			{"newMsgIDsQuery", newMsgIDsQuery(tc.scope), appendHostsArg([]any{since, baselineSince}, tc.scope)},
-			{"eventClustersQuery", eventClustersQuery(tc.scope), appendHostsArg([]any{since, "5 minutes", 10}, tc.scope)},
+			{"topErrorHostsQuery", topErrorHostsQuery(tc.scope), appendScopeArgs([]any{since, 15}, tc.scope)},
+			{"newMsgIDsQuery", newMsgIDsQuery(tc.scope), appendScopeArgs([]any{since, baselineSince}, tc.scope)},
+			{"eventClustersQuery", eventClustersQuery(tc.scope), appendScopeArgs([]any{since, "5 minutes", 10}, tc.scope)},
 		} {
 			t.Run(tc.name+"/"+q.name, func(t *testing.T) {
 				rows, err := pool.Query(ctx, "EXPLAIN "+q.sql, q.args...)

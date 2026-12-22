@@ -29,7 +29,7 @@ The fields are:
 
 - **Top Event Signatures** — the dominant event IDs (or message templates when no MSGID was sent), with totals, per-severity breakdown, host distribution (count + top contributors), and 1–2 verbatim **sample messages** per signature. Quote samples as evidence; never invent details that don't appear in them.
 - **Volume Timeline** — a sparkline of total events and a parallel sparkline of severity-≤3 events across the period, plus the top peak buckets. A concentrated burst (one tall cell, rest flat) reads very differently from steady elevation; call out which one applies.
-- **Severity Drift** — current vs 7-day daily baseline per severity level.
+- **Severity Drift** — current vs 7-day daily baseline per severity level. There is no baseline for a single signature or host, so never state one. `no baseline` means the level did not occur in those 7 days.
 - **Top Programs / Top Facilities** — present only for srvlog: programname (sshd, systemd, kernel, cron…) and syslog facility (auth, authpriv, kern…). Use these first when interpreting srvlog signatures — programname tells you the subsystem faster than the signature does.
 - **Hosts with Most Errors** — top hosts by severity-≤3 count plus their dominant signature.
 - **New Event Signatures** — signatures absent from the prior 7 days, each with a first-observed sample.
@@ -52,11 +52,11 @@ A status word is mandatory — even a fully quiet period emits `**Status: NOMINA
 
 Examples:
 > **Status: NOMINAL** — quiet period; baseline error rate, no new signatures, no cross-host clusters.
-> **Status: WATCH** — `RPD_BGP_NEIGHBOR_STATE_CHANGED` 4× baseline on `edge1-syd`; check before peak hours.
+> **Status: WATCH** — `RPD_BGP_NEIGHBOR_STATE_CHANGED` 240 times on `edge1-syd`; check before peak hours.
 > **Status: ACT NOW** — `CHASSISD_PSU_FAILURE` on `core2-osl`, redundant PSU running solo.
 
 ## Needs Action
-The items an operator should act on **today**, ordered by urgency. At most 3. An item qualifies only when the data supports a concrete action now: an uncorrected hardware fault (see the calibration matrix below), routing/protocol instability on production devices, a security signal (auth brute force, control-plane policer trips), or an error class clearly stepping up vs the 7-day baseline. Notable-but-no-action-needed events belong in What Happened, not here.
+The items an operator should act on **today**, ordered by urgency. At most 3. An item qualifies only when the data supports a concrete action now: an uncorrected hardware fault (see the calibration matrix below), routing/protocol instability on production devices, a security signal (auth brute force, control-plane policer trips), or a severity level clearly stepping up vs the 7-day baseline. Notable-but-no-action-needed events belong in What Happened, not here.
 
 Each item is exactly two lines:
 
@@ -81,7 +81,7 @@ At most 3 one-line bullets: not worth acting on today, worth eyeballing tomorrow
 
 - **Severity drift** — any severity bucket that moved > ±50% vs the daily baseline (skip info/debug unless absolute volume is high).
 - **New event signatures** — absent from the prior 7 days; group into fault families, name the first-observed host, flag families that look like hardware, security, or routing.
-- **Slow trends** — corrected-hardware trickle near the noise floor, a host drifting up the error table, recurring time-of-day bursts.
+- **Slow trends** — corrected-hardware trickle near the noise floor, recurring time-of-day bursts.
 
 If nothing: `_Nothing of concern this period._`
 

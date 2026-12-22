@@ -9,7 +9,7 @@ Rows in this block are application logs at level WARN, ERROR, or FATAL unless a 
 
 ## Level drift (current per-day vs 7-day per-day; the all-levels row includes INFO and DEBUG)
 {{ range .Drift -}}
-- {{ .Label }}: current={{ printf "%.1f" .Current }}/day · baseline={{ printf "%.1f" .BaselineAvg }}/day · change={{ printf "%+.1f" .ChangePct }}%
+- {{ .Label }}: current={{ printf "%.1f" .Current }}/day · baseline={{ printf "%.1f" .BaselineAvg }}/day · change={{ if .BaselineAvg }}{{ printf "%+.1f" .ChangePct }}%{{ else }}no baseline{{ end }}
 {{ end }}
 {{- if index .Unavailable "volume" }}
 ## Volume timeline

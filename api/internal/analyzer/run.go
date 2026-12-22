@@ -157,7 +157,12 @@ func (a *Analyzer) Run(ctx context.Context, params RunParams) (Result, error) {
 	title := model.AnalysisBriefingTitle(params.Feed, mode)
 
 	start := time.Now()
-	periodEnd := start.UTC().Truncate(time.Minute)
+	// The window is the one the report is labelled with. A queued run starts
+	// later, and reading up to now would move the window by the time it waited.
+	periodEnd := params.PeriodEnd.UTC()
+	if params.PeriodEnd.IsZero() {
+		periodEnd = start.UTC().Truncate(time.Minute)
+	}
 
 	scope := model.AnalysisScope{Feed: params.Feed, Hosts: params.Hosts, Services: params.Services}
 	scoped := !scope.IsAllHosts() || !scope.IsAllServices()
