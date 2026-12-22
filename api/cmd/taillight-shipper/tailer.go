@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"syscall"
@@ -13,27 +14,40 @@ import (
 const pollInterval = 250 * time.Millisecond
 
 // tailFile follows path from the current end-of-file and sends each new
-// complete line through handler until ctx is cancelled. It detects log rotation
+// complete line through handler until ctx is cancelled. A file that does not
+// exist yet is waited for and read from its start. It detects log rotation
 // (file replacement or truncation) and reopens automatically.
 func tailFile(ctx context.Context, path string, handler slog.Handler, logger *slog.Logger) {
+	logger = logger.With("path", path)
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
 	f, err := os.Open(path)
+	isNew := errors.Is(err, fs.ErrNotExist)
 	if err != nil {
-		logger.Error("cannot open file", "path", path, "error", err)
-		return
+		logger.Warn("cannot open file, retrying until it opens", "error", err)
+	}
+	for err != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			f, err = os.Open(path)
+		}
 	}
 	defer func() {
 		f.Close() //nolint:errcheck // best-effort close on exit
 	}()
 
 	// Seek to end — only ship lines appended after startup.
-	if _, err := f.Seek(0, io.SeekEnd); err != nil {
-		logger.Error("seek to end failed", "path", path, "error", err)
-		return
+	if !isNew {
+		if _, err := f.Seek(0, io.SeekEnd); err != nil {
+			logger.Error("seek to end failed", "error", err)
+			return
+		}
 	}
 
-	reader := newLineReader(f, logger.With("path", path))
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
+	reader := newLineReader(f, logger)
 
 	inode := fileInode(f)
 
@@ -43,15 +57,12 @@ func tailFile(ctx context.Context, path string, handler slog.Handler, logger *sl
 			if line == "" {
 				continue
 			}
-			record := lineRecord(line, reader.lastCut)
-			if err := handler.Handle(ctx, record); err != nil {
-				logger.Warn("handle log entry failed", "path", path, "error", err)
-			}
+			shipLine(ctx, handler, line, reader.lastCut, logger)
 			continue
 		}
 
 		if !errors.Is(readErr, io.EOF) {
-			logger.Warn("read error", "path", path, "error", readErr)
+			logger.Warn("read error", "error", readErr)
 			return
 		}
 
@@ -61,10 +72,7 @@ func tailFile(ctx context.Context, path string, handler slog.Handler, logger *sl
 		if newF, newInode, rotated := checkRotation(path, f, inode, logger); rotated {
 			// Ship any buffered partial line from the old file.
 			if partial := reader.take(); partial != "" {
-				record := lineRecord(partial, reader.lastCut)
-				if err := handler.Handle(ctx, record); err != nil {
-					logger.Warn("handle log entry failed", "path", path, "error", err)
-				}
+				shipLine(ctx, handler, partial, reader.lastCut, logger)
 			}
 			if newF != nil {
 				f.Close() //nolint:errcheck // closing rotated-away file
@@ -100,10 +108,10 @@ func checkRotation(path string, f *os.File, origInode uint64, logger *slog.Logge
 
 	// File replaced: new file at the same path (logrotate rename+create).
 	if pathInode != 0 && pathInode != origInode {
-		logger.Info("file replaced (new inode), reopening", "path", path)
+		logger.Info("file replaced (new inode), reopening")
 		nf, err := os.Open(path)
 		if err != nil {
-			logger.Warn("reopen rotated file failed", "path", path, "error", err)
+			logger.Warn("reopen rotated file failed", "error", err)
 			return nil, 0, false
 		}
 		return nf, pathInode, true
@@ -115,9 +123,9 @@ func checkRotation(path string, f *os.File, origInode uint64, logger *slog.Logge
 		return nil, 0, false
 	}
 	if pathInfo.Size() < pos {
-		logger.Info("file truncated, seeking to beginning", "path", path)
+		logger.Info("file truncated, seeking to beginning")
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			logger.Warn("seek to start failed after truncation", "path", path, "error", err)
+			logger.Warn("seek to start failed after truncation", "error", err)
 		}
 		return nil, origInode, true
 	}

@@ -338,6 +338,55 @@ func TestHandler_Dropped(t *testing.T) {
 	}
 }
 
+func TestHandler_BlockWhenFull(t *testing.T) {
+	release := make(chan struct{})
+	var received atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		var req ingestRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		received.Add(int64(len(req.Logs)))
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	h := mustNew(t, Config{Endpoint: srv.URL, Service: "s", BatchSize: 2, BufferSize: 2, FlushPeriod: time.Hour, BlockWhenFull: true})
+	logger := slog.New(h)
+
+	const total = 50
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range total {
+			logger.Info("line")
+		}
+	}()
+	select {
+	case <-done:
+		t.Fatal("log calls returned although the endpoint had not answered and the buffer was full")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// A call whose own context ends gives up its entry.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	logger.InfoContext(ctx, "gives up")
+	if got := h.Dropped(); got != 1 {
+		t.Errorf("Dropped() = %d after a cancelled call, want 1", got)
+	}
+
+	close(release)
+	<-done
+	if err := h.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if got := received.Load(); got != total || h.Dropped() != 1 {
+		t.Errorf("received %d of %d entries, dropped %d", got, total, h.Dropped())
+	}
+}
+
 func TestMultiHandler(t *testing.T) {
 	var mu sync.Mutex
 	var received []ingestRequest

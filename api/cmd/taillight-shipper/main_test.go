@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,6 +139,58 @@ func (h *recordingHandler) messages() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.msgs)
+}
+
+// TestShipperAppliesMinLevelAndKeepsBursts pipes more lines than the buffer
+// holds into the real handler, against an endpoint slower than the reader.
+func TestShipperAppliesMinLevelAndKeepsBursts(t *testing.T) {
+	var mu sync.Mutex
+	levels := map[string]string{}
+	bursts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Logs []struct{ Level, Msg string } `json:"logs"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, l := range req.Logs {
+			if l.Msg == "burst" {
+				bursts++
+				continue
+			}
+			levels[l.Msg] = l.Level
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	log := slog.New(slog.DiscardHandler)
+	cfg := config{Endpoint: srv.URL, MinLevel: "warn", BatchSize: 20, BufferSize: 10}
+	hs, err := newHandlers(baseConfig(cfg, 10*time.Millisecond), []handlerSpec{{service: "s", host: "h"}}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const burst = 500
+	in := `{"level":"debug","msg":"debug"}
+plain text counts as info
+{"level":50,"msg":"pino"}
+{"level":"crit","msg":"crit"}
+` + strings.Repeat(`{"level":"error","msg":"burst"}`+"\n", burst)
+	if err := readStdin(context.Background(), strings.NewReader(in), hs[0], false, log); err != nil {
+		t.Fatal(err)
+	}
+	shutdown(hs, log)
+
+	if want := map[string]string{"pino": "ERROR", "crit": "FATAL"}; !maps.Equal(levels, want) {
+		t.Errorf("shipped %v, want %v", levels, want)
+	}
+	if bursts != burst {
+		t.Errorf("shipped %d of %d burst lines", bursts, burst)
+	}
 }
 
 func TestReadStdin_OversizedLineIsTruncatedAndShippingContinues(t *testing.T) {

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -65,6 +64,9 @@ func (c config) validate() error {
 	if c.Endpoint == "" {
 		return fmt.Errorf("endpoint is required")
 	}
+	if _, ok := levelFromName(c.MinLevel); !ok && c.MinLevel != "" {
+		return fmt.Errorf("min_level %q is not a log level, use debug, info, warn, error or fatal", c.MinLevel)
+	}
 	for i, f := range c.Files {
 		if f.Path == "" {
 			return fmt.Errorf("files[%d]: path is required", i)
@@ -104,15 +106,10 @@ func parseFlushPeriod(s string) (time.Duration, error) {
 }
 
 // parseMinLevel parses a log level string, defaulting to debug (ship everything).
+// validate has refused unknown names.
 func parseMinLevel(s string) slog.Level {
-	switch strings.ToLower(s) {
-	case "info":
-		return slog.LevelInfo
-	case "warn", "warning":
-		return slog.LevelWarn
-	case "error":
-		return slog.LevelError
-	default:
-		return slog.LevelDebug
+	if level, ok := levelFromName(s); ok {
+		return level
 	}
+	return slog.LevelDebug
 }

@@ -158,6 +158,7 @@ func baseConfig(cfg config, flushPeriod time.Duration) logshipper.Config {
 		BatchSize:          cfg.BatchSize,
 		FlushPeriod:        flushPeriod,
 		BufferSize:         cfg.BufferSize,
+		BlockWhenFull:      true, // stop reading rather than lose lines
 		InsecureSkipVerify: cfg.TLSSkipVerify,
 	}
 }
@@ -189,10 +190,7 @@ func readStdin(ctx context.Context, r io.Reader, handler slog.Handler, tee bool,
 		if tee {
 			fmt.Println(line)
 		}
-		record := lineRecord(line, lr.lastCut)
-		if err := handler.Handle(ctx, record); err != nil {
-			fmt.Fprintf(os.Stderr, "error: handle log entry: %v\n", err)
-		}
+		shipLine(ctx, handler, line, lr.lastCut, logger)
 	}
 
 	for {
@@ -215,6 +213,17 @@ func readStdin(ctx context.Context, r io.Reader, handler slog.Handler, tee bool,
 		default:
 			return fmt.Errorf("reading stdin: %w", err)
 		}
+	}
+}
+
+// shipLine sends one line through handler, unless it is below min_level.
+func shipLine(ctx context.Context, handler slog.Handler, line string, truncated bool, logger *slog.Logger) {
+	record := lineRecord(line, truncated)
+	if !handler.Enabled(ctx, record.Level) {
+		return
+	}
+	if err := handler.Handle(ctx, record); err != nil {
+		logger.Warn("handle log entry failed", "error", err)
 	}
 }
 

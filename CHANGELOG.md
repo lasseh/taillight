@@ -20,6 +20,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Added
 
+- Go shipper library: `Config.BlockWhenFull` makes a log call wait for room in the buffer instead of dropping the entry
 #### Login mark
 - The login page shows Taillight's mark, `//T//`, over the sign-in card as square cells in the `[Taillight]` heading's gradient (emergency to alert, read from the theme), with cars of light driving between the slashes' ends and the T. It shows in the "Cannot connect to server" state too, shrinks to the column on a phone, and stands still under `prefers-reduced-motion: reduce`
 - The sign-in card no longer shows the "Sign in to your account" line under `[Taillight]`
@@ -210,6 +211,8 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- `taillight-shipper`: `min_level` takes effect, and an unknown value stops startup. Levels such as `err`, `crit` and pino's numbers keep their severity instead of arriving as INFO, numeric times are read, and a value the shipper cannot read is kept as an attribute
+- `taillight-shipper` stops reading while its buffer is full instead of dropping lines, so the program piping into it can wait too. A file that is missing at startup is waited for, as the README said
 - AI reports cover the window on their label. A report that waited in the queue, or was started with "Run now", analysed the window that ended when it ran
 - AI reports: a cross-host cluster is one signature sent by several hosts in the same 5 minutes. Any 5 minutes with events from two hosts used to be reported as hosts firing the same signature
 - AI reports: hours without events show as gaps in the volume timeline, a severity level with no events in the baseline reads "no baseline" instead of "+0.0%", times are UTC as labelled, and the prompts no longer ask the model for per-signature and per-template baselines that it is not given

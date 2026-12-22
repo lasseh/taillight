@@ -62,7 +62,9 @@ files:
 | `host` | `os.Hostname()` | Host identifier (falls back to system hostname) |
 | `batch_size` | `100` | Flush when batch reaches this size |
 | `flush_period` | `1s` | Flush at least this often (Go duration) |
-| `buffer_size` | `1024` | Buffered channel capacity per handler |
+| `buffer_size` | `1024` | Lines held per input while requests are in flight |
+| `min_level` | `debug` | Lowest level to ship: `debug`, `info`, `warn`, `error` or `fatal`. A plain-text line counts as `info` |
+| `tls_skip_verify` | `false` | Skip TLS certificate verification |
 | `files` | `[]` | List of files to tail |
 
 Each file entry can override `service`, `component`, and `host`. If omitted, the top-level values are used as defaults.
@@ -77,26 +79,30 @@ For JSON lines, the following fields are extracted:
 
 | JSON field | Maps to |
 |------------|---------|
-| `time` or `timestamp` | Record timestamp (RFC 3339) |
-| `level` | Log level (`DEBUG`, `INFO`, `WARN`/`WARNING`, `ERROR`) |
+| `time` or `timestamp` | Record timestamp (RFC 3339, or seconds or milliseconds since 1970) |
+| `level` | Log level: any name the ingest API accepts (`DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`, and aliases such as `err` and `crit`), or a pino/bunyan number (`10` to `60`) |
 | `msg` or `message` | Log message |
 | All other fields | Stored as structured attributes |
 
-## File Tailing
+A `time`, `level` or `msg` in another form is stored as an attribute; the line then gets the current time or `INFO`.
 
-Files are tailed using [nxadm/tail](https://github.com/nxadm/tail) with the following behavior:
+## File Tailing
 
 - **Follow** — continuously reads new lines as they are appended
 - **Rotation** — re-opens the file at the same path after logrotate or similar tools rename it
-- **Missing files** — waits for the file to appear if it doesn't exist at startup
-- **Seek to end** — starts reading from the end of the file, only shipping new lines
+- **Missing files** — waits for the file to appear if it doesn't exist at startup, then reads it from the start
+- **Seek to end** — starts reading from the end of a file that exists at startup, only shipping new lines
+
+## When Taillight is slow or down
+
+When the buffer is full the shipper stops reading until there is room, so a burst or a large piped file is not cut short. For a pipe this means that the program writing to it can wait too. A batch that fails twice is discarded and counted, so the wait ends, and lines written during an outage can be lost.
 
 ## Shutdown
 
 On `SIGINT` or `SIGTERM`:
 
 1. All goroutines (stdin reader + file tailers) are cancelled
-2. Each handler is flushed with a 5-second timeout
+2. Each handler is flushed with a 3-second timeout
 3. Any dropped log entries are reported to stderr
 
 ## Examples

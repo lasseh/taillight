@@ -108,6 +108,7 @@ logshipper.Config{
     BatchSize:   int             // Optional (default: 100)
     FlushPeriod: time.Duration   // Optional (default: 1s)
     BufferSize:  int             // Optional (default: 1024)
+    BlockWhenFull: bool          // Optional (default: false)
     Client:      *http.Client    // Optional (default: a client built by the package)
 }
 ```
@@ -123,7 +124,8 @@ logshipper.Config{
 | `MinLevel`    | `slog.Level`    | `slog.LevelInfo`     | no       | Minimum level to ship. Entries below this level are discarded by `Enabled()` before `Handle()` is called. The zero value is `slog.LevelInfo`, so Debug entries are filtered out unless you set `slog.LevelDebug` |
 | `BatchSize`   | `int`           | `100`                | no       | Flush when the batch reaches this many entries                               |
 | `FlushPeriod` | `time.Duration` | `1s`                 | no       | Flush at least this often. Whichever of `BatchSize` or `FlushPeriod` is reached first triggers a flush |
-| `BufferSize`  | `int`           | `1024`               | no       | Buffered channel capacity. Entries are silently dropped when the channel is full |
+| `BufferSize`  | `int`           | `1024`               | no       | Buffered channel capacity. Entries are dropped and counted (`Dropped()`) when the channel is full |
+| `BlockWhenFull` | `bool`        | `false`              | no       | Wait for room in a full channel instead of dropping, until the log call's context is done. For programs that ship other programs' logs; in a service, a slow endpoint would stall the code that logs |
 | `Client`      | `*http.Client`  | built-in             | no       | HTTP client used for POST requests. The built-in client requires TLS 1.2 or newer, bounds the TLS handshake and response-header waits, uses `SendTimeout` (default 30s) as its timeout, and does not follow redirects |
 
 ## Level mapping
