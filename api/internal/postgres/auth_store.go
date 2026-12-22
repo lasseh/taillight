@@ -498,13 +498,6 @@ func (s *AuthStore) GetSession(ctx context.Context, tokenHash string) (model.Ses
 	if err != nil {
 		return model.SessionWithUser{}, fmt.Errorf("get session: %w", err)
 	}
-
-	// Touch last_seen asynchronously via bounded worker.
-	s.enqueueTouch(touchOp{
-		query: `UPDATE sessions SET last_seen_at = now() WHERE token_hash = $1`,
-		arg:   tokenHash,
-	})
-
 	return sw, nil
 }
 

@@ -393,9 +393,7 @@ func applyAppLogFilter(qb sq.SelectBuilder, f model.AppLogFilter) sq.SelectBuild
 	}
 	if f.Level != "" {
 		// Level filter means "at or above this level".
-		rank := model.AppLogLevelRank(f.Level)
-		levels := appLogLevelsAtOrAbove(rank)
-		if len(levels) > 0 {
+		if levels := model.AppLogLevelsAtLeast(f.Level); len(levels) > 0 {
 			qb = qb.Where(sq.Eq{"level": levels})
 		}
 	}
@@ -411,17 +409,6 @@ func applyAppLogFilter(qb sq.SelectBuilder, f model.AppLogFilter) sq.SelectBuild
 		qb = qb.Where(sq.LtOrEq{"received_at": *f.To})
 	}
 	return qb
-}
-
-// appLogLevelsAtOrAbove returns all level strings with rank >= minRank.
-func appLogLevelsAtOrAbove(minRank int) []string {
-	var levels []string
-	for level, rank := range model.ValidAppLogLevels {
-		if rank >= minRank {
-			levels = append(levels, level)
-		}
-	}
-	return levels
 }
 
 func collectAppLogs(rows pgx.Rows) ([]model.AppLogEvent, error) {

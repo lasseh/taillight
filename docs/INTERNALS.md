@@ -415,7 +415,7 @@ To prevent timing-based username enumeration, a `DummyCheckPassword` function co
 
 Sessions of local accounts live 30 days (`sessionDuration`). LDAP and OIDC sessions live 12 hours (`externalSessionDuration`), so the user passes the directory again at least twice a day and access the directory withdraws ends within that time; the cookie's `Max-Age` matches. Migration 26 clamped LDAP and OIDC sessions issued before this lifetime existed. On login, the user's sessions are pruned to the 10 most recent (`maxSessionsPerUser`); a background job cleans expired sessions every 15 minutes.
 
-On authentication, the middleware extracts the cookie, hashes it, and looks up the session by hash. `last_seen_at` is updated through the `AuthStore` touch worker — a buffered channel (256 ops) drained by a dedicated goroutine — so the request path never blocks on the bookkeeping UPDATE. The worker is drained on shutdown (`authStore.Stop()`), after the HTTP server has finished in-flight requests.
+On authentication, the middleware extracts the cookie, hashes it, and looks up the session by hash. An API key's `last_used_at` is updated through the `AuthStore` touch worker — a buffered channel (256 ops) emptied by a dedicated goroutine — so the request path never blocks on the bookkeeping UPDATE. The worker is stopped on shutdown (`authStore.Stop()`), after the HTTP server has finished in-flight requests.
 
 ### API keys
 

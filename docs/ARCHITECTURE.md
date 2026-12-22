@@ -403,7 +403,7 @@ users (id UUID PK, username TEXT UNIQUE (case-insensitive), password_hash, email
     is_active, is_admin, preferences JSONB, auth_source ['local','ldap','oidc'],
     oidc_issuer, oidc_subject (UNIQUE pair when set), ...)
 
--- sessions: SHA-256 hashed tokens, expiry, last-seen tracking
+-- sessions: SHA-256 hashed tokens, expiry (last_seen_at keeps the login time)
 sessions (token_hash TEXT PK, user_id FK, expires_at, last_seen_at, ip_address, user_agent)
 
 -- api_keys: SHA-256 hashed keys, scopes array, optional expiry
