@@ -48,9 +48,14 @@ function scrollToBottom(behavior: ScrollBehavior = 'smooth') {
   scrollStore.setPinned(props.routeName, true)
 }
 
+// Kept for onDeactivated, which runs once the table has left the page and
+// scrollTop reads 0.
+let lastScrollTop = 0
+
 function onScroll() {
   const el = scrollEl.value
   if (!el) return
+  lastScrollTop = el.scrollTop
   isPinned.value = el.scrollHeight - el.scrollTop - el.clientHeight < 30
   scrollStore.setPinned(props.routeName, isPinned.value)
 
@@ -163,9 +168,8 @@ onActivated(() => {
 onDeactivated(() => {
   onScreen = false
   document.removeEventListener('keydown', onKeydown)
-  const el = scrollEl.value
-  if (el) {
-    scrollStore.savePosition(props.routeName, el.scrollTop, isPinned.value)
+  if (scrollEl.value) {
+    scrollStore.savePosition(props.routeName, lastScrollTop, isPinned.value)
   }
 })
 
