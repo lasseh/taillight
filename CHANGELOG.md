@@ -213,6 +213,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Device pages: the first page of history is no longer counted twice in the totals, new errors show up in the critical list at once, and events that arrive while history loads are kept
 - Volume page: every tab refreshes while it is open, and a slow reply for another range is no longer drawn. The rsyslog queue chart no longer grows with the bucket size, the rsyslog tab says "no data since" when statistics stop instead of "all ok", and the taillight tab includes netlog in its event rate, chart and drop warnings
 - Home dashboard: the combined syslog trend no longer shows "NaN%" when a feed went silent, recent event lists refill after a break in the stream and say when they could not be loaded, and live events come back after an outage even if one feed keeps failing
 - Device pages: the top messages load much faster with long history, and an unknown host no longer has the address "invalid IP"

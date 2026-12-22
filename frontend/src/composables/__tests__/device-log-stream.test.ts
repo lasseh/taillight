@@ -134,6 +134,19 @@ describe('device-log composables — shared live-tail logic', () => {
     expect(events().length).toBe(200) // capped
   })
 
+  it('keeps a live event that arrives while history is loading', async () => {
+    let reply: (res: { data: unknown[] }) => void = () => {}
+    getSrvlogs.mockImplementationOnce(() => new Promise((r) => (reply = r)))
+    const { wrapper } = mountComposable(useDeviceLogs, 'r1')
+    await flushPromises()
+    last(streams).cb!({ id: 3 })
+    last(streams).cb!({ id: 2 }) // also in the page below
+    reply({ data: [{ id: 2 }, { id: 1 }] })
+    await flushPromises()
+    const { events } = wrapper.vm as unknown as { events: { id: number }[] }
+    expect(events.map((e) => e.id)).toEqual([3, 2, 1])
+  })
+
   it('rewires the stream + fetch when the hostname changes', async () => {
     const { hostname } = mountComposable(useDeviceLogs, 'first')
     await flushPromises()

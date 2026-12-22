@@ -25,7 +25,7 @@ import DeviceActivityChart from '@/components/DeviceActivityChart.vue'
 // the thin per-feed wrappers (DeviceView, NetlogDeviceView).
 const props = defineProps<{
   hostname: string
-  useLogs: (h: Ref<string>) => { events: Ref<TEvent[]> }
+  useLogs: (h: Ref<string>) => { events: Ref<TEvent[]>; loaded: Ref<boolean> }
   fetchSummary: (host: string) => Promise<DeviceSummaryResponse>
   row: Component
   listRoute: string
@@ -35,7 +35,7 @@ const props = defineProps<{
 }>()
 
 const hostnameRef = computed(() => props.hostname)
-const { events: deviceLogs } = props.useLogs(hostnameRef)
+const { events: deviceLogs, loaded: logsLoaded } = props.useLogs(hostnameRef)
 
 const summaryCollapsed = useDeviceSummaryCollapsed()
 
@@ -120,7 +120,7 @@ async function fetchData() {
 }
 
 // Update summary stats in real-time from SSE events.
-const { baseline } = useDeviceSummaryLive(deviceLogs, (event) => {
+const { baseline } = useDeviceSummaryLive(deviceLogs, logsLoaded, (event) => {
   const s = summary.value
   if (!s) return
   s.total_count++
@@ -139,8 +139,8 @@ const { baseline } = useDeviceSummaryLive(deviceLogs, (event) => {
     b.pct = (b.count / s.total_count) * 100
   }
 
-  // Critical events (emerg=0, alert=1, crit=2).
-  if (event.severity <= 2) {
+  // The server's critical list goes down to err (3).
+  if (event.severity <= 3) {
     s.critical_count++
     s.critical_logs.unshift(event)
     if (s.critical_logs.length > 100) s.critical_logs.splice(100)
