@@ -375,7 +375,7 @@ The API can ship its own logs to its applog ingest endpoint (logs remain on stdo
 
 #### Data retention
 
-Applied on startup as TimescaleDB retention policies. Minimum 1 day.
+Applied on startup as TimescaleDB retention policies. Each value is a whole number of days, 1 or more, without a unit (`180`, not `180d`). Taillight refuses to start on any other value.
 
 | Key | Default | Description |
 |-----|---------|-------------|

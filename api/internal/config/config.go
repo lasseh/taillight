@@ -352,16 +352,48 @@ func Load(configFile ...string) (Config, error) {
 		return Config{}, errors.New("REAL_IP_HEADER is set but no trusted proxies are configured: set TRUSTED_PROXIES (or trusted_proxies in config.yml) to the addresses of the proxies that send the header")
 	}
 
-	// Booleans parse with strconv.ParseBool, and a value it rejects stops
-	// startup. viper's GetBool would read such a value as false, with no error.
-	var boolErrs []error
+	// Booleans, numbers and durations are parsed strictly, and a bad value stops
+	// startup: viper's getters would read it as false or 0 with no error. An
+	// absent key without a default is the zero value, which its consumer
+	// replaces with its own default.
+	var parseErrs []error
 	getBool := func(key string) bool {
 		s := v.GetString(key)
 		b, err := strconv.ParseBool(s)
 		if err != nil {
-			boolErrs = append(boolErrs, fmt.Errorf("config %s: %q is not a boolean, use true or false", key, s))
+			parseErrs = append(parseErrs, fmt.Errorf("config %s: %q is not a boolean, use true or false", key, s))
 		}
 		return b
+	}
+	getInt32 := func(key string) int32 {
+		if !v.IsSet(key) {
+			return 0
+		}
+		s := v.GetString(key)
+		n, err := strconv.ParseInt(s, 10, 32)
+		if err != nil {
+			parseErrs = append(parseErrs, fmt.Errorf("config %s: %q is not a whole number", key, s))
+		}
+		return int32(n)
+	}
+	getInt := func(key string) int { return int(getInt32(key)) }
+	getDays := func(key string) int {
+		n := getInt(key)
+		if n < 1 {
+			parseErrs = append(parseErrs, fmt.Errorf("config %s: must be at least 1 day, given as a plain number such as 90", key))
+		}
+		return n
+	}
+	getDuration := func(key string) time.Duration {
+		if !v.IsSet(key) {
+			return 0
+		}
+		s := v.GetString(key)
+		d, err := time.ParseDuration(s)
+		if err != nil || d < 0 {
+			parseErrs = append(parseErrs, fmt.Errorf("config %s: %q is not a duration, use a number with a unit such as 30s, 10m or 2h", key, s))
+		}
+		return d
 	}
 
 	cfg := Config{
@@ -369,9 +401,9 @@ func Load(configFile ...string) (Config, error) {
 		ListenAddr:             v.GetString("listen_addr"),
 		LogLevel:               parseLogLevel(v.GetString("log_level")),
 		OTLPMinLevel:           parseLogLevel(v.GetString("otlp_min_level")),
-		DBMaxConns:             v.GetInt32("db_max_conns"),
-		DBMinConns:             v.GetInt32("db_min_conns"),
-		DBReadMaxConns:         v.GetInt32("db_read_max_conns"),
+		DBMaxConns:             getInt32("db_max_conns"),
+		DBMinConns:             getInt32("db_min_conns"),
+		DBReadMaxConns:         getInt32("db_read_max_conns"),
 		CORSAllowedOrigins:     v.GetStringSlice("cors_allowed_origins"),
 		AuthEnabled:            getBool("auth_enabled"),
 		AuthReadEndpoints:      getBool("auth_read_endpoints"),
@@ -379,8 +411,8 @@ func Load(configFile ...string) (Config, error) {
 		CookieSecure:           getBool("cookie_secure"),
 		RealIPHeader:           v.GetString("real_ip_header"),
 		TrustedProxies:         trustedProxies,
-		NotificationBufferSize: v.GetInt("notification_buffer_size"),
-		NotificationWorkers:    v.GetInt("notification_workers"),
+		NotificationBufferSize: getInt("notification_buffer_size"),
+		NotificationWorkers:    getInt("notification_workers"),
 		MetricsAddr:            v.GetString("metrics_addr"),
 		JuniperRefPath:         v.GetString("juniper_ref_path"),
 		LogShipper: LogShipperConfig{
@@ -390,9 +422,9 @@ func Load(configFile ...string) (Config, error) {
 			Component:   v.GetString("logshipper.component"),
 			Host:        v.GetString("logshipper.host"),
 			MinLevel:    parseLogLevel(v.GetString("logshipper.min_level")),
-			BatchSize:   v.GetInt("logshipper.batch_size"),
-			FlushPeriod: v.GetDuration("logshipper.flush_period"),
-			BufferSize:  v.GetInt("logshipper.buffer_size"),
+			BatchSize:   getInt("logshipper.batch_size"),
+			FlushPeriod: getDuration("logshipper.flush_period"),
+			BufferSize:  getInt("logshipper.buffer_size"),
 		},
 		Analysis: AnalysisConfig{
 			Enabled:       getBool("analysis.enabled"),
@@ -403,32 +435,32 @@ func Load(configFile ...string) (Config, error) {
 			CAFile:        v.GetString("analysis.ca_file"),
 			Model:         v.GetString("analysis.model"),
 			Temperature:   v.GetFloat64("analysis.temperature"),
-			NumCtx:        v.GetInt("analysis.num_ctx"),
+			NumCtx:        getInt("analysis.num_ctx"),
 			PromptsDir:    v.GetString("analysis.prompts_dir"),
-			OllamaTimeout: v.GetDuration("analysis.ollama_timeout"),
-			RunTimeout:    v.GetDuration("analysis.run_timeout"),
+			OllamaTimeout: getDuration("analysis.ollama_timeout"),
+			RunTimeout:    getDuration("analysis.run_timeout"),
 			AppLog: AppLogAnalysisConfig{
-				RankedServices:           v.GetInt("analysis.applog.ranked_services"),
-				ErrorTemplatesPerService: v.GetInt("analysis.applog.error_templates_per_service"),
-				WarnTemplatesPerService:  v.GetInt("analysis.applog.warn_templates_per_service"),
-				NewTemplates:             v.GetInt("analysis.applog.new_templates"),
-				TemplateSamples:          v.GetInt("analysis.applog.template_samples"),
-				SampleAttrsBytes:         v.GetInt("analysis.applog.sample_attrs_bytes"),
-				SampleMsgChars:           v.GetInt("analysis.applog.sample_msg_chars"),
-				SilentServices:           v.GetInt("analysis.applog.silent_services"),
-				SilentMinEventsPerDay:    v.GetInt("analysis.applog.silent_min_events_per_day"),
-				LongTailServices:         v.GetInt("analysis.applog.long_tail_services"),
+				RankedServices:           getInt("analysis.applog.ranked_services"),
+				ErrorTemplatesPerService: getInt("analysis.applog.error_templates_per_service"),
+				WarnTemplatesPerService:  getInt("analysis.applog.warn_templates_per_service"),
+				NewTemplates:             getInt("analysis.applog.new_templates"),
+				TemplateSamples:          getInt("analysis.applog.template_samples"),
+				SampleAttrsBytes:         getInt("analysis.applog.sample_attrs_bytes"),
+				SampleMsgChars:           getInt("analysis.applog.sample_msg_chars"),
+				SilentServices:           getInt("analysis.applog.silent_services"),
+				SilentMinEventsPerDay:    getInt("analysis.applog.silent_min_events_per_day"),
+				LongTailServices:         getInt("analysis.applog.long_tail_services"),
 			},
 		},
 		Notification: notification.Config{
 			Enabled:             getBool("notification.enabled"),
-			RuleRefreshInterval: v.GetDuration("notification.rule_refresh_interval"),
-			DispatchWorkers:     v.GetInt("notification.dispatch_workers"),
-			DispatchBuffer:      v.GetInt("notification.dispatch_buffer"),
-			SendTimeout:         v.GetDuration("notification.send_timeout"),
-			DefaultSilence:      v.GetDuration("notification.default_silence"),
-			DefaultSilenceMax:   v.GetDuration("notification.default_silence_max"),
-			DefaultCoalesce:     v.GetDuration("notification.default_coalesce"),
+			RuleRefreshInterval: getDuration("notification.rule_refresh_interval"),
+			DispatchWorkers:     getInt("notification.dispatch_workers"),
+			DispatchBuffer:      getInt("notification.dispatch_buffer"),
+			SendTimeout:         getDuration("notification.send_timeout"),
+			DefaultSilence:      getDuration("notification.default_silence"),
+			DefaultSilenceMax:   getDuration("notification.default_silence_max"),
+			DefaultCoalesce:     getDuration("notification.default_coalesce"),
 		},
 		LDAP: LDAPConfig{
 			Enabled: getBool("ldap.enabled"),
@@ -464,7 +496,7 @@ func Load(configFile ...string) (Config, error) {
 		},
 		SMTP: backend.EmailGlobalConfig{
 			Host:     v.GetString("smtp.host"),
-			Port:     v.GetInt("smtp.port"),
+			Port:     getInt("smtp.port"),
 			Username: v.GetString("smtp.username"),
 			Password: v.GetString("smtp.password"),
 			From:     v.GetString("smtp.from"),
@@ -477,21 +509,24 @@ func Load(configFile ...string) (Config, error) {
 				URL:           v.GetString("netbox.url"),
 				Token:         v.GetString("netbox.token"),
 				AuthScheme:    v.GetString("netbox.auth_scheme"),
-				Timeout:       v.GetDuration("netbox.timeout"),
-				CacheTTL:      v.GetDuration("netbox.cache_ttl"),
+				Timeout:       getDuration("netbox.timeout"),
+				CacheTTL:      getDuration("netbox.cache_ttl"),
 				TLSSkipVerify: getBool("netbox.tls_skip_verify"),
 			},
 		},
 		Retention: RetentionConfig{
-			SrvlogDays:          max(v.GetInt("retention.srvlog_days"), 1),
-			NetlogDays:          max(v.GetInt("retention.netlog_days"), 1),
-			AppLogDays:          max(v.GetInt("retention.applog_days"), 1),
-			NotificationLogDays: max(v.GetInt("retention.notification_log_days"), 1),
-			RsyslogStatsDays:    max(v.GetInt("retention.rsyslog_stats_days"), 1),
-			MetricsDays:         max(v.GetInt("retention.metrics_days"), 1),
+			SrvlogDays:          getDays("retention.srvlog_days"),
+			NetlogDays:          getDays("retention.netlog_days"),
+			AppLogDays:          getDays("retention.applog_days"),
+			NotificationLogDays: getDays("retention.notification_log_days"),
+			RsyslogStatsDays:    getDays("retention.rsyslog_stats_days"),
+			MetricsDays:         getDays("retention.metrics_days"),
 		},
 	}
-	if err := errors.Join(boolErrs...); err != nil {
+	if cfg.Notification.RuleRefreshInterval <= 0 || cfg.Notification.SendTimeout <= 0 {
+		parseErrs = append(parseErrs, errors.New("config notification: rule_refresh_interval and send_timeout must be longer than 0"))
+	}
+	if err := errors.Join(parseErrs...); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil

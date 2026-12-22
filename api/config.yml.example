@@ -128,7 +128,8 @@ logshipper:
 # otlp_min_level: "info"
 
 # Data retention periods (in days). Applied on startup as TimescaleDB retention policies.
-# Minimum 1 day. Defaults match the migration-level policies.
+# Whole numbers of 1 or more, without a unit; any other value stops startup.
+# Defaults match the migration-level policies.
 retention:
   srvlog_days: 90
   netlog_days: 90
