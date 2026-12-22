@@ -325,7 +325,8 @@ paths:
       summary: Create API key
       description: |
         Sessions only; an API key cannot create keys. The new key belongs to
-        the session user and may hold only scopes that user holds.
+        the session user and may hold only scopes that user holds. A 401 can
+        also mean that the account changed holder during the request.
       requestBody:
         required: true
         content:
@@ -347,6 +348,8 @@ paths:
                     $ref: "#/components/schemas/APIKeyInfo"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
 

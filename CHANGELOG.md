@@ -284,6 +284,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Security
 
+- A session or API key that is being created while an LDAP login takes over the same-name account is refused, so the previous holder keeps no access to the row
 - Netbox lookup errors in `GET /api/v1/netlog/{id}/netbox` are now `timed out` or `request failed`; the detail, which names the Netbox address, is logged only
 - The example reverse proxies and the bundled frontend proxy overwrite `X-Real-IP`, `X-Forwarded-Proto` and `X-Request-ID` on the stream routes too, so a client can no longer supply its own values there
 - An API key needs the `read` scope for `GET /api/v1/auth/me` and `GET /api/v1/auth/keys`, and user management is session-only. A local user who is not an admin can now change their own password; the route used to refuse them. **Upgrade:** automation that manages users with an admin key must use an admin session or `taillight useradd`

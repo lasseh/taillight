@@ -65,7 +65,7 @@ func runApikey(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("generate api key: %w", err)
 	}
 
-	_, err = store.CreateAPIKey(ctx, user.ID.Bytes, apikeyName, keyHash, keyPrefix, apikeyScopes, nil)
+	_, err = store.CreateAPIKey(ctx, user, apikeyName, keyHash, keyPrefix, apikeyScopes, nil)
 	if err != nil {
 		return fmt.Errorf("create api key: %w", err)
 	}

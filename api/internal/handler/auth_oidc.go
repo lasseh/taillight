@@ -16,6 +16,7 @@ import (
 
 	"github.com/lasseh/taillight/internal/auth"
 	oidcauth "github.com/lasseh/taillight/internal/oidc"
+	"github.com/lasseh/taillight/internal/postgres"
 )
 
 const (
@@ -163,7 +164,13 @@ func (h *AuthHandler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.establishSession(w, r, user); err != nil {
+	err = h.establishSession(w, r, user)
+	if errors.Is(err, postgres.ErrHolderChanged) {
+		logger.Warn("oidc login failed: account changed holder", "username", user.Username, "ip", ip)
+		redirectLoginError(w, r, oidcErrFailed)
+		return
+	}
+	if err != nil {
 		logger.Error("oidc login: establish session", "err", err)
 		redirectLoginError(w, r, oidcErrFailed)
 		return

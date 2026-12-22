@@ -271,7 +271,7 @@ func TestIntegration_GetAPIKeyByHash(t *testing.T) {
 	}
 
 	const keyHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	if _, err := authStore.CreateAPIKey(ctx, user.ID.Bytes, "ci-key", keyHash, "tl_abc1234", []string{"ingest"}, nil); err != nil {
+	if _, err := authStore.CreateAPIKey(ctx, user, "ci-key", keyHash, "tl_abc1234", []string{"ingest"}, nil); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
 
@@ -421,7 +421,7 @@ func TestIntegration_AdminDemotionRevokesAdminKeys(t *testing.T) {
 			addKey := func(u model.User, name string, scopes ...string) string {
 				t.Helper()
 				hash := tt.name + "-" + name
-				if _, err := authStore.CreateAPIKey(ctx, u.ID.Bytes, name, hash, "tl_x", scopes, nil); err != nil {
+				if _, err := authStore.CreateAPIKey(ctx, u, name, hash, "tl_x", scopes, nil); err != nil {
 					t.Fatalf("CreateAPIKey %s: %v", name, err)
 				}
 				return hash
@@ -490,14 +490,14 @@ func TestIntegration_RevokeLDAPUser(t *testing.T) {
 		hash string
 		user model.User
 	}{{"dana-session", dana}, {"frank-session", local}} {
-		if err := authStore.CreateSession(ctx, s.hash, s.user.ID.Bytes, expires, "127.0.0.1", "test"); err != nil {
+		if err := authStore.CreateSession(ctx, s.hash, s.user, expires, "127.0.0.1", "test"); err != nil {
 			t.Fatalf("CreateSession %s: %v", s.hash, err)
 		}
 	}
-	if _, err := authStore.CreateAPIKey(ctx, dana.ID.Bytes, "admin", "dana-admin", "tl_x", []string{"admin"}, nil); err != nil {
+	if _, err := authStore.CreateAPIKey(ctx, dana, "admin", "dana-admin", "tl_x", []string{"admin"}, nil); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
-	if _, err := authStore.CreateAPIKey(ctx, dana.ID.Bytes, "read", "dana-read", "tl_x", []string{"read"}, nil); err != nil {
+	if _, err := authStore.CreateAPIKey(ctx, dana, "read", "dana-read", "tl_x", []string{"read"}, nil); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
 
@@ -635,10 +635,10 @@ func TestIntegration_LDAPTakeoverEndsPriorAccess(t *testing.T) {
 	}
 	seed := func(u model.User, prefix string) {
 		t.Helper()
-		if err := authStore.CreateSession(ctx, prefix+"-session", u.ID.Bytes, expires, "127.0.0.1", "test"); err != nil {
+		if err := authStore.CreateSession(ctx, prefix+"-session", u, expires, "127.0.0.1", "test"); err != nil {
 			t.Fatalf("CreateSession %s: %v", prefix, err)
 		}
-		if _, err := authStore.CreateAPIKey(ctx, u.ID.Bytes, prefix, prefix+"-key", "tl_x", []string{"read"}, nil); err != nil {
+		if _, err := authStore.CreateAPIKey(ctx, u, prefix, prefix+"-key", "tl_x", []string{"read"}, nil); err != nil {
 			t.Fatalf("CreateAPIKey %s: %v", prefix, err)
 		}
 	}
@@ -710,6 +710,121 @@ func TestIntegration_LDAPTakeoverEndsPriorAccess(t *testing.T) {
 	}
 }
 
+// TestIntegration_LDAPTakeoverInFlight runs a takeover against a session and a
+// key that the previous holder is creating at the same time. Whichever gets
+// the users row first, the previous holder is left with neither.
+func TestIntegration_LDAPTakeoverInFlight(t *testing.T) {
+	pool := testPool(t)
+	authStore := NewAuthStore(pool)
+	defer authStore.Stop()
+	ctx := context.Background()
+	expires := time.Now().Add(time.Hour)
+
+	// waitBlocked returns once n backends wait for a lock.
+	waitBlocked := func(t *testing.T, n int) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			var got int
+			if err := pool.QueryRow(ctx,
+				`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+			).Scan(&got); err != nil {
+				t.Fatalf("read pg_stat_activity: %v", err)
+			}
+			if got == n {
+				return
+			}
+		}
+		t.Fatalf("no %d backends waiting for a lock", n)
+	}
+	// live counts the sessions and unrevoked keys on the user's row.
+	live := func(t *testing.T, u model.User) (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx,
+			`SELECT (SELECT count(*) FROM sessions WHERE user_id = $1)
+			      + (SELECT count(*) FROM api_keys WHERE user_id = $1 AND revoked_at IS NULL)`, u.ID).Scan(&n); err != nil {
+			t.Fatalf("count access: %v", err)
+		}
+		return n
+	}
+	creates := map[string]func(u model.User) error{
+		"session": func(u model.User) error {
+			return authStore.CreateSession(ctx, "new-session", u, expires, "127.0.0.1", "test")
+		},
+		"key": func(u model.User) error {
+			_, err := authStore.CreateAPIKey(ctx, u, "new", "new-key", "tl_x", []string{"read"}, nil)
+			return err
+		},
+	}
+	for name, create := range creates {
+		setup := func(t *testing.T) model.User {
+			t.Helper()
+			truncate(t, pool, "sessions", "api_keys", "users")
+			u, err := authStore.CreateUser(ctx, "carol", "password-hash", false)
+			if err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			if err := authStore.CreateSession(ctx, "old-session", u, expires, "127.0.0.1", "test"); err != nil {
+				t.Fatalf("CreateSession: %v", err)
+			}
+			return u
+		}
+		takeover := func(done chan<- error) {
+			_, err := authStore.UpsertLDAPUser(ctx, "carol", "", false)
+			done <- err
+		}
+
+		t.Run(name+" after the takeover has the row", func(t *testing.T) {
+			u := setup(t)
+			// Holding the old session row stops the takeover after it has
+			// locked the users row.
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer holder.Rollback(ctx) //nolint:errcheck // no-op after the rollback below
+			if _, err := holder.Exec(ctx, `SELECT 1 FROM sessions WHERE token_hash = 'old-session' FOR UPDATE`); err != nil {
+				t.Fatalf("lock session: %v", err)
+			}
+			took, created := make(chan error, 1), make(chan error, 1)
+			go takeover(took)
+			waitBlocked(t, 1)
+			go func() { created <- create(u) }()
+			waitBlocked(t, 2)
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("rollback: %v", err)
+			}
+			if err := <-took; err != nil {
+				t.Fatalf("UpsertLDAPUser: %v", err)
+			}
+			if err := <-created; !errors.Is(err, ErrHolderChanged) {
+				t.Errorf("create error = %v, want ErrHolderChanged", err)
+			}
+			if n := live(t, u); n != 0 {
+				t.Errorf("previous holder keeps %d sessions and keys", n)
+			}
+
+			u.AuthSource = "ldap"
+			if err := create(u); err != nil {
+				t.Errorf("create for the new holder: %v", err)
+			}
+		})
+		t.Run(name+" before the takeover", func(t *testing.T) {
+			u := setup(t)
+			if err := create(u); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			took := make(chan error, 1)
+			takeover(took)
+			if err := <-took; err != nil {
+				t.Fatalf("UpsertLDAPUser: %v", err)
+			}
+			if n := live(t, u); n != 0 {
+				t.Errorf("previous holder keeps %d sessions and keys", n)
+			}
+		})
+	}
+}
+
 // TestIntegration_LDAPTakeoverCleanupMigration runs migration 29 over a row
 // LDAP took over before the takeover ended prior access: its sessions and
 // keys end and its OIDC link is cleared. An OIDC row and an LDAP row with no
@@ -730,6 +845,7 @@ func TestIntegration_LDAPTakeoverCleanupMigration(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE users SET auth_source = 'ldap', is_admin = true WHERE id = $1`, taken.ID); err != nil {
 		t.Fatalf("simulate old takeover: %v", err)
 	}
+	taken.AuthSource = "ldap"
 	oidcUser, err := authStore.UpsertOIDCUser(ctx, "https://login.example.com", "sub-2", "erin", "", false)
 	if err != nil {
 		t.Fatalf("UpsertOIDCUser: %v", err)
@@ -742,10 +858,10 @@ func TestIntegration_LDAPTakeoverCleanupMigration(t *testing.T) {
 		prefix string
 		user   model.User
 	}{{"taken", taken}, {"oidc", oidcUser}, {"ldap", ldapUser}} {
-		if err := authStore.CreateSession(ctx, u.prefix+"-session", u.user.ID.Bytes, expires, "127.0.0.1", "test"); err != nil {
+		if err := authStore.CreateSession(ctx, u.prefix+"-session", u.user, expires, "127.0.0.1", "test"); err != nil {
 			t.Fatalf("CreateSession %s: %v", u.prefix, err)
 		}
-		if _, err := authStore.CreateAPIKey(ctx, u.user.ID.Bytes, u.prefix, u.prefix+"-key", "tl_x", []string{"read"}, nil); err != nil {
+		if _, err := authStore.CreateAPIKey(ctx, u.user, u.prefix, u.prefix+"-key", "tl_x", []string{"read"}, nil); err != nil {
 			t.Fatalf("CreateAPIKey %s: %v", u.prefix, err)
 		}
 	}

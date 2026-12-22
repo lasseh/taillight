@@ -28,7 +28,7 @@ func storeSession(t *testing.T, authStore *postgres.AuthStore, username string, 
 	if err != nil {
 		t.Fatalf("GenerateSessionToken: %v", err)
 	}
-	if err := authStore.CreateSession(ctx, hash, u.ID.Bytes, time.Now().Add(time.Hour), "192.0.2.1", "test"); err != nil {
+	if err := authStore.CreateSession(ctx, hash, u, time.Now().Add(time.Hour), "192.0.2.1", "test"); err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
 	return u, &http.Cookie{Name: "tl_session", Value: raw}
@@ -73,7 +73,7 @@ func storeKeyFor(t *testing.T, authStore *postgres.AuthStore, u model.User, scop
 	if err != nil {
 		t.Fatalf("GenerateAPIKey: %v", err)
 	}
-	if _, err := authStore.CreateAPIKey(context.Background(), u.ID.Bytes, "stored", hash, prefix, append([]string{}, scopes...), nil); err != nil {
+	if _, err := authStore.CreateAPIKey(context.Background(), u, "stored", hash, prefix, append([]string{}, scopes...), nil); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
 	return key

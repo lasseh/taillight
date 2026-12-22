@@ -16,6 +16,7 @@ import (
 
 	"github.com/lasseh/taillight/internal/auth"
 	"github.com/lasseh/taillight/internal/model"
+	"github.com/lasseh/taillight/internal/postgres"
 )
 
 // mockAuthStore implements AuthStore for testing.
@@ -32,6 +33,7 @@ type mockAuthStore struct {
 	keysErr     error
 	createKey   model.APIKeyRow
 	createErr   error
+	keyUser     model.User // passed to CreateAPIKey
 	revokeErr   error
 	keyByID     model.APIKeyRow
 	keyByIDErr  error
@@ -80,7 +82,7 @@ func (m *mockAuthStore) UpdatePassword(_ context.Context, _ [16]byte, _ string) 
 	return m.updatePwErr
 }
 
-func (m *mockAuthStore) CreateSession(_ context.Context, _ string, _ [16]byte, expiresAt time.Time, _, _ string) error {
+func (m *mockAuthStore) CreateSession(_ context.Context, _ string, _ model.User, expiresAt time.Time, _, _ string) error {
 	m.sessionExpiresAt = expiresAt
 	return m.sessionErr
 }
@@ -105,7 +107,8 @@ func (m *mockAuthStore) CleanExpiredSessions(_ context.Context) (int64, error) {
 	return 0, nil
 }
 
-func (m *mockAuthStore) CreateAPIKey(_ context.Context, _ [16]byte, _, _, _ string, _ []string, _ *time.Time) (model.APIKeyRow, error) {
+func (m *mockAuthStore) CreateAPIKey(_ context.Context, user model.User, _, _, _ string, _ []string, _ *time.Time) (model.APIKeyRow, error) {
+	m.keyUser = user
 	return m.createKey, m.createErr
 }
 
@@ -224,6 +227,12 @@ func TestLogin(t *testing.T) {
 			store:      &mockAuthStore{user: user, sessionErr: errors.New("db error")},
 			wantStatus: http.StatusInternalServerError,
 		},
+		{
+			name:       "account changed holder",
+			body:       `{"username":"testuser","password":"correctpassword"}`,
+			store:      &mockAuthStore{user: user, sessionErr: postgres.ErrHolderChanged},
+			wantStatus: http.StatusUnauthorized,
+		},
 	}
 
 	for _, tt := range tests {
@@ -239,19 +248,11 @@ func TestLogin(t *testing.T) {
 				t.Errorf("got status %d, want %d; body: %s", rec.Code, tt.wantStatus, rec.Body.String())
 			}
 
-			if tt.wantStatus == http.StatusOK {
-				// Verify session cookie is set.
-				cookies := rec.Result().Cookies()
-				found := false
-				for _, c := range cookies {
-					if c.Name == sessionCookieName && c.Value != "" {
-						found = true
-					}
-				}
-				if !found {
-					t.Error("expected tl_session cookie to be set")
-				}
+			if got, want := setsSessionCookie(rec), tt.wantStatus == http.StatusOK; got != want {
+				t.Errorf("sets a session cookie = %v, want %v", got, want)
+			}
 
+			if tt.wantStatus == http.StatusOK {
 				// Verify response body contains user info.
 				var resp loginResponse
 				if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
@@ -525,8 +526,8 @@ func TestMe(t *testing.T) {
 }
 
 func TestCreateKey(t *testing.T) {
-	user := &model.User{ID: pgtype.UUID{Bytes: [16]byte{1}, Valid: true}, Username: "testuser", IsActive: true}
-	admin := &model.User{ID: pgtype.UUID{Bytes: [16]byte{2}, Valid: true}, Username: "admin", IsActive: true, IsAdmin: true}
+	user := &model.User{ID: pgtype.UUID{Bytes: [16]byte{1}, Valid: true}, AuthSource: "local", Username: "testuser", IsActive: true}
+	admin := &model.User{ID: pgtype.UUID{Bytes: [16]byte{2}, Valid: true}, AuthSource: "local", Username: "admin", IsActive: true, IsAdmin: true}
 
 	tests := []struct {
 		name       string
@@ -602,6 +603,13 @@ func TestCreateKey(t *testing.T) {
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
+			name:       "account changed holder",
+			user:       user,
+			body:       `{"name":"my-key","scopes":["read"]}`,
+			store:      &mockAuthStore{createErr: postgres.ErrHolderChanged},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
 			name:       "non-admin cannot grant admin scope",
 			user:       user,
 			body:       `{"name":"my-key","scopes":["admin"]}`,
@@ -648,6 +656,9 @@ func TestCreateKey(t *testing.T) {
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("got status %d, want %d; body: %s", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if tt.wantStatus == http.StatusCreated && tt.store.keyUser.AuthSource != tt.user.AuthSource {
+				t.Errorf("key created for auth source %q, want the session user's %q", tt.store.keyUser.AuthSource, tt.user.AuthSource)
 			}
 		})
 	}

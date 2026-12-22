@@ -450,7 +450,7 @@ When `ldap.enabled` is set, `internal/ldap` verifies logins against a directory 
 2. Search for the user under `user_search_base` with `user_filter` (the `%s` placeholder receives the escaped username).
 3. Bind as the found user with the supplied password.
 4. Map the user's groups through `group_role_map` (full DN or bare CN): `admin` grants is_admin, any other value authorizes a regular user, and a user in **no** mapped group is denied (`ErrNotAuthorized`). Because that denial comes only after the password bind in step 3 succeeded, login then calls `RevokeLDAPUser`: in one transaction it clears is_admin on the user's LDAP row, revoking its admin-scope API keys, and deletes its sessions. A wrong password (`ErrInvalidPassword`) or unknown user (`ErrUserNotFound`) needs no password to produce and changes nothing.
-5. Upsert the user locally (`UpsertLDAPUser`, `auth_source='ldap'`) so sessions and API keys work as they do for local users, except that the session lasts 12 hours. A login that changes is_admin from true to false revokes the user's admin-scope API keys in the same transaction.
+5. Upsert the user locally (`UpsertLDAPUser`, `auth_source='ldap'`) so sessions and API keys work as they do for local users, except that the session lasts 12 hours. A login that changes is_admin from true to false revokes the user's admin-scope API keys in the same transaction. A login that takes over a same-name local or OIDC row ends that row's sessions and API keys, and `CreateSession` and `CreateAPIKey` insert only while the row still has the `auth_source` the caller authenticated with, so a request already in flight leaves nothing behind either.
 
 ### OIDC single sign-on (optional)
 

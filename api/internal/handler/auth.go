@@ -22,6 +22,7 @@ import (
 	"github.com/lasseh/taillight/internal/ldap"
 	"github.com/lasseh/taillight/internal/model"
 	oidcauth "github.com/lasseh/taillight/internal/oidc"
+	"github.com/lasseh/taillight/internal/postgres"
 )
 
 const (
@@ -108,11 +109,11 @@ type AuthStore interface {
 	ListUsers(ctx context.Context) ([]model.User, error)
 	SetUserActive(ctx context.Context, id [16]byte, active bool) error
 	UpdatePassword(ctx context.Context, id [16]byte, passwordHash string) error
-	CreateSession(ctx context.Context, tokenHash string, userID [16]byte, expiresAt time.Time, ip, userAgent string) error
+	CreateSession(ctx context.Context, tokenHash string, user model.User, expiresAt time.Time, ip, userAgent string) error
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteUserSessions(ctx context.Context, userID [16]byte) error
 	PruneUserSessions(ctx context.Context, userID [16]byte, keep int) error
-	CreateAPIKey(ctx context.Context, userID [16]byte, name, keyHash, keyPrefix string, scopes []string, expiresAt *time.Time) (model.APIKeyRow, error)
+	CreateAPIKey(ctx context.Context, user model.User, name, keyHash, keyPrefix string, scopes []string, expiresAt *time.Time) (model.APIKeyRow, error)
 	ListAllAPIKeys(ctx context.Context) ([]model.APIKeyRow, error)
 	RevokeAPIKey(ctx context.Context, id [16]byte) error
 	GetAPIKeyByID(ctx context.Context, id [16]byte) (model.APIKeyRow, error)
@@ -257,7 +258,13 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.establishSession(w, r, user); err != nil {
+	err = h.establishSession(w, r, user)
+	if errors.Is(err, postgres.ErrHolderChanged) {
+		logger.Warn("login failed: account changed holder", "username", req.Username, "ip", ip)
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+		return
+	}
+	if err != nil {
 		logger.Error("login: establish session", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "login failed")
 		return
@@ -296,7 +303,7 @@ func (h *AuthHandler) establishSession(w http.ResponseWriter, r *http.Request, u
 	expiresAt := time.Now().Add(lifetime)
 	ip := middleware.GetClientIP(r.Context())
 
-	if err := h.store.CreateSession(r.Context(), tokenHash, user.ID.Bytes, expiresAt, ip, r.UserAgent()); err != nil {
+	if err := h.store.CreateSession(r.Context(), tokenHash, user, expiresAt, ip, r.UserAgent()); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
 
@@ -528,7 +535,12 @@ func (h *AuthHandler) CreateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	keyRow, err := h.store.CreateAPIKey(r.Context(), user.ID.Bytes, req.Name, hash, prefix, req.Scopes, expiresAt)
+	keyRow, err := h.store.CreateAPIKey(r.Context(), *user, req.Name, hash, prefix, req.Scopes, expiresAt)
+	if errors.Is(err, postgres.ErrHolderChanged) {
+		LoggerFromContext(r.Context()).Warn("create key: account changed holder", "username", user.Username)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "not authenticated")
+		return
+	}
 	if err != nil {
 		LoggerFromContext(r.Context()).Error("create key: store", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to create key")
