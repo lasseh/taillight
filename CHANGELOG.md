@@ -144,7 +144,6 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 #### Observability & operations
 - Per-operation database query metrics (`taillight_db_query_duration_seconds`, `taillight_db_query_errors_total`) via a pgx `QueryTracer`
 - Per-channel circuit-breaker state gauge (`taillight_notification_breaker_state`) and transition counter, so operators can alert on a channel's breaker opening
-- Truncation signal (warn log + `taillight_listener_gap_fill_truncated_total`) when a listener gap-fill pass hits its row cap and recovery is incomplete
 - Server-wide HTTP `ReadTimeout` to bound slow-drip request bodies; panic-induced 500s are now recorded in request metrics
 - Standalone `idx_applog_id` index backing SSE Last-Event-ID backfill and single-event lookups, built per-chunk to avoid blocking ingest
 - Gated database integration test harness (`make test-integration`, ephemeral TimescaleDB) plus a CI job, covering keyset pagination, batch-insert ordering, and the API-key/user join
@@ -209,6 +208,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- After the database connection drops, the live feed and the notification rules also get rows that committed late with a lower ID than one already sent, and every missed row instead of the first 10,000. No row is sent twice
 - A browser that falls 512 events behind on a live stream is disconnected and resyncs, instead of silently missing lines. The per-event "dropped" warning is gone: an eviction logs one line, so a slow applog client no longer feeds the log it is reading when the API ships its own logs
 - An event whose row could not be loaded because of a database fault is retried for about 20 seconds before it is given up on. It used to be skipped at once, so it was never shown live or checked against notification rules. `taillight_event_fetch_failures_total` counts the rows given up on
 - A browser that reconnects while the API is stopping is refused, instead of holding the shutdown open for up to 60 seconds

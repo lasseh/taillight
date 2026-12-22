@@ -1123,33 +1123,9 @@ func TestIntegration_ListenerGapFillAfterReconnect(t *testing.T) {
 	truncate(t, pool, "srvlog_events")
 	// The infinite received_at row would break later list scans.
 	t.Cleanup(func() { truncate(t, pool, "srvlog_events") })
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	ctx := context.Background()
-
-	l := NewListener(os.Getenv("TEST_DATABASE_URL"), pool, 16, logger, []string{"srvlog_ingest"})
-	ch, err := l.Listen(ctx)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := l.Shutdown(shutdownCtx); err != nil {
-			t.Errorf("shutdown listener: %v", err)
-		}
-	})
-
-	insertEvent := func(msg string) int64 {
-		t.Helper()
-		var id int64
-		if err := pool.QueryRow(ctx,
-			`INSERT INTO srvlog_events (received_at, reported_at, hostname, fromhost_ip, severity, facility, message)
-			 VALUES (now(), now(), 'host1', '10.0.0.1'::inet, 6, 1, $1)
-			 RETURNING id`, msg).Scan(&id); err != nil {
-			t.Fatalf("insert event %q: %v", msg, err)
-		}
-		return id
-	}
+	ch := startSrvlogListener(t, pool, nil)
+	insertEvent := func(msg string) int64 { return insertListenerRow(t, pool, msg) }
 
 	// Deliver one event normally so the listener records a last-seen ID —
 	// the baseline the gap-fill query resumes from.
@@ -1163,33 +1139,7 @@ func TestIntegration_ListenerGapFillAfterReconnect(t *testing.T) {
 		t.Fatal("timed out waiting for baseline notification")
 	}
 
-	// Find and terminate the dedicated LISTEN backend. Tracking its PID lets
-	// us distinguish the dead connection from the reconnected one.
-	var listenPID int
-	if err := pool.QueryRow(ctx,
-		`SELECT pid FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE 'LISTEN %'`,
-	).Scan(&listenPID); err != nil {
-		t.Fatalf("find LISTEN backend: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, listenPID); err != nil {
-		t.Fatalf("terminate LISTEN backend: %v", err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var alive int
-		if err := pool.QueryRow(ctx,
-			`SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, listenPID,
-		).Scan(&alive); err != nil {
-			t.Fatalf("poll terminated backend: %v", err)
-		}
-		if alive == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("LISTEN backend %d still alive after terminate", listenPID)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	dropListenConn(t, pool)
 
 	// These rows' pg_notify has no listener to reach; only the gap fill (or a
 	// re-established LISTEN, if reconnect won the race) can deliver their IDs.
@@ -1218,6 +1168,146 @@ func TestIntegration_ListenerGapFillAfterReconnect(t *testing.T) {
 			t.Fatal("timed out waiting for gap-fill delivery after reconnect")
 		}
 	}
+}
+
+// startSrvlogListener starts a srvlog listener that is shut down with the test.
+// tune, when set, changes it before it starts.
+func startSrvlogListener(t *testing.T, pool *pgxpool.Pool, tune func(*Listener)) <-chan Notification {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	l := NewListener(os.Getenv("TEST_DATABASE_URL"), pool, 16, logger, []string{"srvlog_ingest"})
+	if tune != nil {
+		tune(l)
+	}
+	ch, err := l.Listen(context.Background())
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := l.Shutdown(shutdownCtx); err != nil {
+			t.Errorf("shutdown listener: %v", err)
+		}
+	})
+	return ch
+}
+
+// insertListenerRow inserts one srvlog row through db, a pool or an open
+// transaction, and returns its ID.
+func insertListenerRow(t *testing.T, db interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, msg string) int64 {
+	t.Helper()
+	var id int64
+	if err := db.QueryRow(context.Background(),
+		`INSERT INTO srvlog_events (received_at, reported_at, hostname, fromhost_ip, severity, facility, message)
+		 VALUES (now(), now(), 'host1', '10.0.0.1'::inet, 6, 1, $1)
+		 RETURNING id`, msg).Scan(&id); err != nil {
+		t.Fatalf("insert event %q: %v", msg, err)
+	}
+	return id
+}
+
+// dropListenConn terminates the LISTEN backend and returns once it is gone.
+// The listener waits a second before it reconnects, so a row committed right
+// after this has no listener to reach.
+func dropListenConn(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	// Find and terminate the dedicated LISTEN backend. Tracking its PID lets
+	// us distinguish the dead connection from the reconnected one.
+	var listenPID int
+	if err := pool.QueryRow(ctx,
+		`SELECT pid FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE 'LISTEN %'`,
+	).Scan(&listenPID); err != nil {
+		t.Fatalf("find LISTEN backend: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, listenPID); err != nil {
+		t.Fatalf("terminate LISTEN backend: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var alive int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, listenPID,
+		).Scan(&alive); err != nil {
+			t.Fatalf("poll terminated backend: %v", err)
+		}
+		if alive == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("LISTEN backend %d still alive after terminate", listenPID)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// wantIDs reads one notification per ID and checks their order.
+func wantIDs(t *testing.T, ch <-chan Notification, ids ...int64) {
+	t.Helper()
+	for _, id := range ids {
+		select {
+		case n := <-ch:
+			if n.ID != id {
+				t.Fatalf("notification for ID %d, want %d of %v", n.ID, id, ids)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("timed out waiting for ID %d of %v", id, ids)
+		}
+	}
+}
+
+// TestIntegration_ListenerGapFillLateCommit commits a row while the listener
+// is disconnected whose ID is lower than one already sent. The row is sent
+// after the reconnect, and the one already sent is not sent again.
+func TestIntegration_ListenerGapFillLateCommit(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "srvlog_events")
+	ctx := context.Background()
+	ch := startSrvlogListener(t, pool, nil)
+	wantIDs(t, ch, insertListenerRow(t, pool, "first")) // sets the floor
+
+	slow, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer slow.Rollback(ctx) //nolint:errcheck // no-op after commit
+	late := insertListenerRow(t, slow, "late")
+	higher := insertListenerRow(t, pool, "higher")
+	if late > higher {
+		t.Fatalf("late row has ID %d, want it below %d", late, higher)
+	}
+	wantIDs(t, ch, higher)
+
+	dropListenConn(t, pool)
+	if err := slow.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	wantIDs(t, ch, late)
+	wantIDs(t, ch, insertListenerRow(t, pool, "after"))
+}
+
+// TestIntegration_ListenerGapFillPages recovers more rows than one page holds,
+// each once and in order, and none that were stored before the listener
+// started.
+func TestIntegration_ListenerGapFillPages(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "srvlog_events")
+	for i := range 3 {
+		insertListenerRow(t, pool, fmt.Sprintf("before start %d", i))
+	}
+	ch := startSrvlogListener(t, pool, func(l *Listener) { l.pageSize = 2 })
+	wantIDs(t, ch, insertListenerRow(t, pool, "first"))
+
+	dropListenConn(t, pool)
+	missed := make([]int64, 5)
+	for i := range missed {
+		missed[i] = insertListenerRow(t, pool, fmt.Sprintf("missed %d", i))
+	}
+	wantIDs(t, ch, missed...)
+	wantIDs(t, ch, insertListenerRow(t, pool, "after"))
 }
 
 // insertNetlogEvent seeds one netlog row. msg_pattern is not written here: a

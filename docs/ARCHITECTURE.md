@@ -180,9 +180,9 @@ Key design decisions:
 `postgres.Listener` (`internal/postgres/listener.go`) manages a dedicated PostgreSQL connection for `LISTEN/NOTIFY`:
 
 - **Dedicated connection** -- Uses a raw `pgx.Conn` (not from the pool) because `WaitForNotification` blocks and would starve the pool. The listen goroutine is the connection's single owner; shutdown never touches the conn directly.
-- **Channels** -- Listens on `srvlog_ingest` and `netlog_ingest`. Notifications carry the row ID and its `received_at` as the payload; per-channel `lastSeenID` is tracked atomically.
+- **Channels** -- Listens on `srvlog_ingest` and `netlog_ingest`. Notifications carry the row ID and its `received_at` as the payload; the listener remembers per channel which IDs it has sent.
 - **Reconnection** -- On connection loss, the listener reconnects with exponential backoff (1s initial, 30s max) plus jitter to avoid thundering herd.
-- **Gap fill** -- After reconnecting, queries each feed table for `id > lastSeenID` (up to 10,000 rows per channel) to recover events missed during the disconnect. Hitting the cap logs a warning and increments a truncation metric — the gap was only partially recovered.
+- **Gap fill** -- After reconnecting, reads each feed table page by page from 10,000 IDs below the highest one sent, and sends the rows it has not sent before. The look-back finds rows that committed late with a lower ID. Rows from before this process's first notification are not replayed. See `docs/INTERNALS.md` for what stays unrecovered.
 - **Buffer monitoring** -- A goroutine checks channel utilization every 30s and warns at 80% capacity.
 - **Graceful shutdown** -- Cancels the context; the listen goroutine closes its own connection, and `Shutdown` waits (bounded by ctx) for it to exit.
 

@@ -219,7 +219,7 @@ PostgreSQL                        Go Listener                     ingestbridge w
 
 2. **Parse**: The ID is parsed to `int64` and the timestamp, when present, to `ReceivedAt`. Invalid payloads increment `taillight_listener_payload_parse_errors_total` and are skipped.
 
-3. **Track**: A per-channel `lastSeenID` (`srvlog_ingest` and `netlog_ingest` each have their own atomic) is updated for gap-fill on reconnection.
+3. **Track**: Per channel, the listener keeps the IDs it has sent, the highest of them and the first (the floor), for gap fill on reconnection. An ID that was already sent is skipped.
 
 4. **Dispatch**: A `Notification{Channel, ID, ReceivedAt}` is sent on the buffered channel. On the consumer side, `notification_workers` goroutines (default 4, started in `serve.go:startBackgroundWorkers`) call `ingestbridge.Dispatch` — the routing step extracted behind a small `EventFetcher` port so it is unit-testable without a database (`docs/adr/0001-listener-stays-postgres-bound.md`). Dispatch fetches the full row by ID and `received_at` (30s timeout, retried after 1, 5 and 15 seconds on a database fault; by ID alone when the payload had no timestamp), sets `muted_by` from the active mute rules, broadcasts it to the feed's broker, and hands it to the notification engine only when it is not muted. Matching `received_at` confines the fetch to the row's own chunk, so its cost does not grow with retained compressed history; the detail endpoints keep the ID-only lookup for events of any age.
 
@@ -229,8 +229,10 @@ When the connection drops:
 
 1. The old connection is closed by the listen goroutine.
 2. `reconnect()` re-establishes the connection with exponential backoff (1s initial, 30s max) plus random jitter to avoid thundering herd. `taillight_listener_reconnects_total` is incremented per attempt.
-3. After reconnecting, `fillGap()` runs per channel: it queries the channel's table (`channelTable` maps `srvlog_ingest` → `srvlog_events`, `netlog_ingest` → `netlog_events`) for IDs greater than that channel's `lastSeenID` (up to 10,000) and pushes them, with each row's `received_at`, into the notification channel.
-4. A full page (exactly 10,000 rows) means the outage exceeded the cap — recovery was incomplete. This is surfaced distinctly via `taillight_listener_gap_fill_truncated_total` and a warning log rather than silently advancing.
+3. After reconnecting, `fillGap()` runs per channel: it queries the channel's table (`channelTable` maps `srvlog_ingest` → `srvlog_events`, `netlog_ingest` → `netlog_events`) page by page (10,000 rows each) and pushes the rows it has not sent yet, with each row's `received_at`, into the notification channel.
+4. The query starts 10,000 IDs below the highest ID sent (`gapFillLookBack`), because a row gets its ID at insert but is announced at commit: a slow transaction can commit an ID lower than one already sent. It never starts below the floor, since rows from before this process started would go out as new events and fire alerts.
+
+Three kinds of row stay unrecovered: one that commits more than 10,000 IDs late, one with an ID below the floor, and one stored while the API itself was down. All of them are in the database and show up when a page loads its history.
 
 ### Channel monitoring
 
@@ -638,8 +640,7 @@ The `path` label uses the chi route pattern (e.g., `/api/v1/srvlog/{id}`) rather
 ### Listener metrics
 
 - `listener_reconnects_total` -- reconnection attempts
-- `listener_gap_fill_events_total{channel}` / `listener_gap_fill_duration_seconds{channel}` -- gap-fill recovery
-- `listener_gap_fill_truncated_total{channel}` -- gap fill hit the 10,000-row cap (events may be missing)
+- `listener_gap_fill_events_total{channel}` / `listener_gap_fill_duration_seconds{channel}` -- rows gap fill sent, and how long a pass took
 - `listener_payload_parse_errors_total{channel}` -- malformed NOTIFY payloads
 - `notifications_received_total{channel}` -- notifications consumed by the bridge workers
 - `event_fetch_failures_total{channel}` -- notified rows given up on after retries, so neither shown live nor checked against notification rules

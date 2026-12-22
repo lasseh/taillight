@@ -1,6 +1,8 @@
 package postgres
 
 import (
+	"context"
+	"log/slog"
 	"testing"
 	"time"
 )
@@ -58,40 +60,58 @@ func TestParsePayload(t *testing.T) {
 	}
 }
 
-// TestListener_LastSeenIDPerChannel verifies the per-channel last-seen tracking
-// keeps srvlog and netlog baselines isolated, so a swapped case cannot
-// cross-contaminate gap-fill baselines (audit S9). Uses a struct literal — the
-// atomics are usable zero values, no DB needed.
-func TestListener_LastSeenIDPerChannel(t *testing.T) {
-	var l Listener
-
-	// Unknown channels return 0 and storing to one is a no-op.
-	if got := l.lastSeenIDForChannel("bogus"); got != 0 {
-		t.Errorf("unknown channel = %d, want 0", got)
+// TestListener_SendsEachRowOnce covers the path the receive loop and gap fill
+// share: a row goes out once whichever offers it first, per channel, and a row
+// whose send was cancelled stays unsent.
+func TestListener_SendsEachRowOnce(t *testing.T) {
+	l := NewListener("", nil, 0, slog.New(slog.DiscardHandler), nil)
+	ch := make(chan Notification, 8)
+	send := func(ctx context.Context, channel string, id int64) bool {
+		sent, err := l.send(ctx, ch, Notification{Channel: channel, ID: id})
+		if (err != nil) != (ctx.Err() != nil) {
+			t.Fatalf("send(%s, %d) error = %v", channel, id, err)
+		}
+		return sent
+	}
+	ctx := t.Context()
+	if !send(ctx, "srvlog_ingest", 42) || send(ctx, "srvlog_ingest", 42) {
+		t.Error("srvlog 42 was not sent exactly once")
+	}
+	if !send(ctx, "netlog_ingest", 42) {
+		t.Error("netlog 42 was taken for srvlog 42")
+	}
+	if !send(ctx, "srvlog_ingest", 40) {
+		t.Error("a lower ID that was not sent before must go out")
+	}
+	if p := l.progress["srvlog_ingest"]; p.max != 42 || p.floor != 42 {
+		t.Errorf("max = %d, floor = %d after sending 42 and 40, want 42 and 42", p.max, p.floor)
 	}
 
-	l.storeLastSeenID("srvlog_ingest", 42)
-	if got := l.lastSeenIDForChannel("srvlog_ingest"); got != 42 {
-		t.Errorf("srvlog last seen = %d, want 42", got)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	full := ch
+	ch = nil // nobody receives
+	if send(cancelled, "srvlog_ingest", 50) {
+		t.Error("send reported a cancelled row as sent")
 	}
-	if got := l.lastSeenIDForChannel("netlog_ingest"); got != 0 {
-		t.Errorf("netlog must be unaffected by a srvlog store, got %d", got)
+	ch = full
+	if !send(ctx, "srvlog_ingest", 50) {
+		t.Error("a row whose send was cancelled must stay unsent")
 	}
+}
 
-	l.storeLastSeenID("netlog_ingest", 99)
-	if got := l.lastSeenIDForChannel("netlog_ingest"); got != 99 {
-		t.Errorf("netlog last seen = %d, want 99", got)
-	}
-	if got := l.lastSeenIDForChannel("srvlog_ingest"); got != 42 {
-		t.Errorf("srvlog must be unaffected by a netlog store, got %d", got)
-	}
-
-	// Storing to an unknown channel must not touch either tracked baseline.
-	l.storeLastSeenID("bogus", 7)
-	if got := l.lastSeenIDForChannel("srvlog_ingest"); got != 42 {
-		t.Errorf("srvlog changed by unknown-channel store: %d", got)
-	}
-	if got := l.lastSeenIDForChannel("netlog_ingest"); got != 99 {
-		t.Errorf("netlog changed by unknown-channel store: %d", got)
+func TestChannelProgress_StaysBounded(t *testing.T) {
+	const lookBack = 100
+	p := &channelProgress{sent: make(map[int64]struct{})}
+	for id := int64(1); id <= 10*lookBack; id++ {
+		p.mark(id, lookBack)
+		if len(p.sent) > 2*lookBack {
+			t.Fatalf("set holds %d IDs, want at most %d", len(p.sent), 2*lookBack)
+		}
+		for within := max(1, id-lookBack+1); within <= id; within++ {
+			if _, ok := p.sent[within]; !ok {
+				t.Fatalf("ID %d was forgotten at %d, within the look-back", within, id)
+			}
+		}
 	}
 }
