@@ -119,7 +119,7 @@ logshipper:
   service: "taillight"
   component: "api"
   # host: ""             # Override hostname (defaults to os.Hostname()).
-  min_level: "warn"      # Only ship warn and above to avoid feedback loops (debug, info, warn, error).
+  min_level: "warn"      # Lowest level shipped (debug, info, warn, error). Default: info.
   # api_key: "changeme"  # Must match an entry in api_keys if auth is enabled.
 
 # Minimum level of the API's own logs exported over OTLP (debug, info, warn,

@@ -68,6 +68,14 @@ var (
 		Help:      "Pooled database query errors by SQL operation (excluding no-rows).",
 	}, []string{"operation"})
 
+	// EventFetchFailuresTotal counts notified rows that could not be loaded, so
+	// they were neither shown live nor checked against notification rules.
+	EventFetchFailuresTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "taillight",
+		Name:      "event_fetch_failures_total",
+		Help:      "Notified rows given up on after retries: not shown live and not checked against notification rules.",
+	}, []string{"channel"})
+
 	// ListenerGapFillEventsTotal counts events recovered by gap fill per channel.
 	ListenerGapFillEventsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "taillight",

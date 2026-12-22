@@ -209,6 +209,9 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- A browser that falls 512 events behind on a live stream is disconnected and resyncs, instead of silently missing lines. The per-event "dropped" warning is gone: an eviction logs one line, so a slow applog client no longer feeds the log it is reading when the API ships its own logs
+- An event whose row could not be loaded because of a database fault is retried for about 20 seconds before it is given up on. It used to be skipped at once, so it was never shown live or checked against notification rules. `taillight_event_fetch_failures_total` counts the rows given up on
+- A browser that reconnects while the API is stopping is refused, instead of holding the shutdown open for up to 60 seconds
 - One app log entry whose `attrs` Postgres refuses no longer fails its whole ingest batch. Invalid UTF-8 and unpaired surrogate escapes in `attrs` are stored as U+FFFD, a number with more than 16383 fraction digits is refused with a 400 naming the entry, and any other refused entry is skipped and logged while the rest are stored
 - Frontend image: the `/api` proxy's DNS resolver is read from the container's `/etc/resolv.conf` at start instead of being hardcoded to Docker's `127.0.0.11`, so `/api` through the frontend container also works under Podman
 - `pkg/logshipper`: an empty message ships as `(empty)` and a record with a zero time is stamped with the current time. The ingest API rejects both, and one such entry took its whole batch and the next one with it

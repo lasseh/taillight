@@ -153,22 +153,20 @@ func (b *Broker[E, F]) Broadcast(event E) {
         if !sub.filter.Matches(event) {
             continue                    // skip non-matching clients
         }
-        if sub.queued.Add(size) > b.byteBudget {
-            sub.queued.Add(-size)       // backlog too large: evict below
-            b.metrics.OnDrop()
-            evict = append(evict, sub)
-            continue
+        if sub.queued.Add(size) <= b.byteBudget {
+            select {
+            case sub.ch <- msg:         // non-blocking send
+                continue
+            default:
+            }
         }
-        select {
-        case sub.ch <- msg:             // non-blocking send
-        default:
-            sub.queued.Add(-size)
-            b.metrics.OnDrop()          // slow client: drop, don't block
-        }
+        sub.queued.Add(-size)           // too far behind: evict below
+        b.metrics.OnDrop()
+        evict = append(evict, sub)
     }
     b.mu.RUnlock()
     for _, sub := range evict {
-        b.Unsubscribe(sub)              // needs the write lock
+        b.remove(sub)                   // needs the write lock
     }
 }
 ```
@@ -176,14 +174,14 @@ func (b *Broker[E, F]) Broadcast(event E) {
 Key details:
 - The event is JSON-marshaled once, then the same `[]byte` is shared across all subscriptions — SSE payloads therefore cannot drift from the REST payloads, which marshal the same model structs.
 - A read lock (`RLock`) is held during broadcast so subscribes/unsubscribes block but multiple broadcasts can proceed concurrently.
-- The send is non-blocking: if a client's 512-message buffer is full, the event is dropped and a metric is incremented. This prevents one slow client from blocking all others.
-- Each subscription counts the marshalled bytes queued on it: Broadcast adds them on send and the SSE handler releases them with `sub.Consumed(msg)` as it takes each event. A client whose backlog would pass 16 MiB is evicted instead of sent the event, so a client that reads slower than large events arrive cannot hold more than that in API heap. Eviction discards its queue and closes its channel, which ends the stream once the write in progress finishes; the client reconnects with `Last-Event-ID` and resumes from the backfill. Each subscription counts a shared event's full size, so the count is an upper bound on the heap its queue holds; the one event the handler is writing is not in it.
+- The send is non-blocking, so one slow client cannot block the others. A client whose 512-message buffer is full is evicted, a metric is incremented and one warning is logged.
+- Each subscription counts the marshalled bytes queued on it: Broadcast adds them on send and the SSE handler releases them with `sub.Consumed(msg)` as it takes each event. A client whose backlog would pass 16 MiB is evicted too, so a client that reads slower than large events arrive cannot hold more than that in API heap. Eviction discards its queue and closes its channel, which ends the stream once the write in progress finishes; the client reconnects with `Last-Event-ID` and resumes from the backfill. Each subscription counts a shared event's full size, so the count is an upper bound on the heap its queue holds; the one event the handler is writing is not in it.
 
 ### Limits and metrics
 
 | Constant | Value | Purpose |
 |----------|-------|---------|
-| `subscriptionBufferSize` | 512 | Per-client channel buffer |
+| `subscriptionBufferSize` | 512 | Per-client channel buffer; filling it evicts the client |
 | `subscriptionByteBudget` | 16 MiB | Per-client queued bytes; passing it evicts the client |
 | `maxSubscribers` | 1000 | Maximum concurrent SSE clients per broker |
 | `maxSubscribersPerClient` | 20 | Maximum connections per user/IP key |
@@ -223,7 +221,7 @@ PostgreSQL                        Go Listener                     ingestbridge w
 
 3. **Track**: A per-channel `lastSeenID` (`srvlog_ingest` and `netlog_ingest` each have their own atomic) is updated for gap-fill on reconnection.
 
-4. **Dispatch**: A `Notification{Channel, ID, ReceivedAt}` is sent on the buffered channel. On the consumer side, `notification_workers` goroutines (default 4, started in `serve.go:startBackgroundWorkers`) call `ingestbridge.Dispatch` — the routing step extracted behind a small `EventFetcher` port so it is unit-testable without a database (`docs/adr/0001-listener-stays-postgres-bound.md`). Dispatch fetches the full row by ID and `received_at` (30s timeout; by ID alone when the payload had no timestamp), sets `muted_by` from the active mute rules, broadcasts it to the feed's broker, and hands it to the notification engine only when it is not muted. Matching `received_at` confines the fetch to the row's own chunk, so its cost does not grow with retained compressed history; the detail endpoints keep the ID-only lookup for events of any age.
+4. **Dispatch**: A `Notification{Channel, ID, ReceivedAt}` is sent on the buffered channel. On the consumer side, `notification_workers` goroutines (default 4, started in `serve.go:startBackgroundWorkers`) call `ingestbridge.Dispatch` — the routing step extracted behind a small `EventFetcher` port so it is unit-testable without a database (`docs/adr/0001-listener-stays-postgres-bound.md`). Dispatch fetches the full row by ID and `received_at` (30s timeout, retried after 1, 5 and 15 seconds on a database fault; by ID alone when the payload had no timestamp), sets `muted_by` from the active mute rules, broadcasts it to the feed's broker, and hands it to the notification engine only when it is not muted. Matching `received_at` confines the fetch to the row's own chunk, so its cost does not grow with retained compressed history; the detail endpoints keep the ID-only lookup for events of any age.
 
 ### Reconnection with gap fill
 
@@ -635,7 +633,7 @@ The `path` label uses the chi route pattern (e.g., `/api/v1/srvlog/{id}`) rather
 |--------|------|-------------|
 | `sse_clients_active` / `netlog_sse_clients_active` / `applog_sse_clients_active` | gauge | Current SSE connections |
 | `events_broadcast_total` / `netlog_…` / `applog_…` | counter | Events broadcast |
-| `events_dropped_total` / `netlog_…` / `applog_…` | counter | Events dropped (slow clients) |
+| `events_dropped_total` / `netlog_…` / `applog_…` | counter | Events not sent because the client had fallen behind; it is evicted and resyncs |
 
 ### Listener metrics
 
@@ -644,6 +642,7 @@ The `path` label uses the chi route pattern (e.g., `/api/v1/srvlog/{id}`) rather
 - `listener_gap_fill_truncated_total{channel}` -- gap fill hit the 10,000-row cap (events may be missing)
 - `listener_payload_parse_errors_total{channel}` -- malformed NOTIFY payloads
 - `notifications_received_total{channel}` -- notifications consumed by the bridge workers
+- `event_fetch_failures_total{channel}` -- notified rows given up on after retries, so neither shown live nor checked against notification rules
 - `muted_events_total{feed}` -- netlog/srvlog events marked muted by a mute rule at dispatch
 
 ### Database metrics

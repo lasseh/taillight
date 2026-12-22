@@ -134,33 +134,6 @@ func TestAppLogBroadcast_FilterMatch(t *testing.T) {
 	}
 }
 
-func TestAppLogBroadcast_SlowClient(t *testing.T) {
-	b := newTestAppLogBroker()
-
-	sub := mustAppLogSubscribe(t, b, model.AppLogFilter{})
-	defer b.Unsubscribe(sub)
-
-	// Fill the channel (capacity = subscriptionBufferSize = 512).
-	for i := range 513 {
-		b.Broadcast(model.AppLogEvent{ID: int64(i), Service: "api", Level: "INFO", Msg: "msg"})
-	}
-
-	// Drain and count — should get exactly 512 (channel capacity).
-	count := 0
-	for {
-		select {
-		case <-sub.Chan():
-			count++
-		default:
-			goto done
-		}
-	}
-done:
-	if count != 512 {
-		t.Errorf("received %d messages, want 512 (channel capacity)", count)
-	}
-}
-
 func TestAppLogUnsubscribe_ClosesChannel(t *testing.T) {
 	b := newTestAppLogBroker()
 

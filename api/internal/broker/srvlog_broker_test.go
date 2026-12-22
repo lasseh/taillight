@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -140,33 +141,6 @@ func TestBroadcast_FilterMatch(t *testing.T) {
 	}
 }
 
-func TestBroadcast_SlowClient(t *testing.T) {
-	b := newTestBroker()
-
-	sub := mustSubscribe(t, b, model.SrvlogFilter{})
-	defer b.Unsubscribe(sub)
-
-	// Fill the channel (capacity = subscriptionBufferSize = 512).
-	for i := range 513 {
-		b.Broadcast(model.SrvlogEvent{ID: int64(i), Hostname: "router1"})
-	}
-
-	// Drain and count — should get exactly 512 (channel capacity).
-	count := 0
-	for {
-		select {
-		case <-sub.Chan():
-			count++
-		default:
-			goto done
-		}
-	}
-done:
-	if count != 512 {
-		t.Errorf("received %d messages, want 512 (channel capacity)", count)
-	}
-}
-
 // maxSizeEvent is a srvlog event at the size limit of the syslog input: a
 // 64 KB message stored twice (message and raw_message), made of characters
 // json.Marshal escapes into six bytes each, about 786 KB marshalled.
@@ -301,21 +275,44 @@ func TestBroadcast_ByteBudgetEvictsSlowReaderWithGrowingBacklog(t *testing.T) {
 	}
 }
 
-// An event dropped because the queue is full by count is released from the
-// byte budget again, so dropping alone never leads to eviction.
-func TestBroadcast_CountDropReleasesBudget(t *testing.T) {
-	b := newTestBroker()
-	sub := mustSubscribe(t, b, model.SrvlogFilter{})
-	defer b.Unsubscribe(sub)
+// A subscriber whose queue is full by count is evicted, so its client
+// reconnects and resyncs instead of missing events without knowing. The
+// eviction logs one line however many broadcasts follow.
+func TestBroadcast_FullQueueEvictsSubscriber(t *testing.T) {
+	var log bytes.Buffer
+	b := NewSrvlogBroker(slog.New(slog.NewTextHandler(&log, nil)))
+	slow := mustSubscribe(t, b, model.SrvlogFilter{})
+	other := mustSubscribe(t, b, model.SrvlogFilter{Hostname: "router2"})
+	defer b.Unsubscribe(other)
 
-	for i := range subscriptionBufferSize + 1 {
+	for i := range subscriptionBufferSize {
 		b.Broadcast(model.SrvlogEvent{ID: int64(i), Hostname: "router1"})
 	}
-	for range subscriptionBufferSize {
-		sub.Consumed(<-sub.Chan())
+	if b.Len() != 2 {
+		t.Fatalf("Len() = %d with a full queue, want 2", b.Len())
 	}
-	if q := sub.queued.Load(); q != 0 {
-		t.Fatalf("queued = %d bytes with an empty queue, want 0", q)
+	for i := range 5 {
+		b.Broadcast(model.SrvlogEvent{ID: int64(subscriptionBufferSize + i), Hostname: "router1"})
+	}
+	if msg, ok := <-slow.Chan(); ok {
+		t.Fatalf("received event %d from an evicted subscription, want it closed", msg.ID)
+	}
+	if b.Len() != 1 {
+		t.Errorf("Len() = %d, want the other subscriber to stay", b.Len())
+	}
+	if n := strings.Count(log.String(), "level=WARN"); n != 1 {
+		t.Errorf("eviction logged %d warnings, want 1:\n%s", n, log.String())
+	}
+}
+
+func TestSubscribe_RefusedAfterShutdown(t *testing.T) {
+	b := newTestBroker()
+	b.Shutdown()
+	if _, err := b.Subscribe(model.SrvlogFilter{}, ""); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Subscribe() after Shutdown error = %v, want ErrClosed", err)
+	}
+	if b.Len() != 0 {
+		t.Errorf("Len() = %d, want 0", b.Len())
 	}
 }
 

@@ -89,7 +89,7 @@ The two syslog pipelines are structurally identical and move events from source 
 
 6. **Fetch full event** -- A pool of bridge workers (`notification_workers`, default 4) started in `startBackgroundWorkers` (`cmd/taillight/serve.go`) reads from the notification channel and calls `ingestbridge.Dispatch`, which fetches the complete row by ID and `received_at` (`GetSrvlogAt`/`GetNetlogAt`, 30s timeout; by ID alone with `GetSrvlog`/`GetNetlog` when the payload had no timestamp), broadcasts it to the matching SSE broker, and hands it to the notification engine. Matching `received_at` lets the planner skip every chunk but the row's own, so the fetch does not scan compressed history.
 
-7. **Broker fan-out** -- `broker.SrvlogBroker` and `broker.NetlogBroker` are thin wrappers over a generic `Broker[E, F]` (`internal/broker/broker.go`). On `Broadcast(event)`, the broker JSON-marshals the event once, then iterates all subscribers. Each subscriber has a per-client filter; only matching events are sent. Events are written to per-client buffered channels (512 slots). If a client's channel is full, the event is dropped and a metric is incremented.
+7. **Broker fan-out** -- `broker.SrvlogBroker` and `broker.NetlogBroker` are thin wrappers over a generic `Broker[E, F]` (`internal/broker/broker.go`). On `Broadcast(event)`, the broker JSON-marshals the event once, then iterates all subscribers. Each subscriber has a per-client filter; only matching events are sent. Events are written to per-client buffered channels (512 slots). If a client's channel is full, the client is evicted: its stream ends and it reconnects and resyncs.
 
 8. **SSE to browser** -- The SSE handlers (`internal/handler/srvlog_sse.go`, `netlog_sse.go`) stream events as `text/event-stream` frames with `id:`, `event: srvlog`/`event: netlog`, and `data:` fields. A 15-second heartbeat keeps the connection alive. On initial connect, the handler backfills up to 100 recent events (or resumes from `Last-Event-ID`).
 
@@ -160,7 +160,7 @@ Key design decisions:
 
 - **Per-client filtering** -- Each subscription carries a filter struct. `Broadcast` calls `filter.Matches(event)` before sending, so clients only receive events they're interested in.
 - **Buffered channels** -- Each client gets a 512-slot buffered channel (`subscriptionBufferSize`). This absorbs bursts without blocking the broadcast loop.
-- **Drop-on-full** -- If a client's channel is full (slow consumer), the event is dropped rather than blocking. A Prometheus counter tracks dropped events.
+- **Evict-on-full** -- A client whose channel is full (slow consumer) is disconnected rather than blocking the rest. It reconnects with the last ID it received and gets a replay or a `resync`. A Prometheus counter tracks the events not sent.
 - **Byte budget** -- Each subscription counts its queued marshalled bytes (`subscriptionByteBudget`, 16 MiB). A client whose backlog would pass it is evicted: its queue is discarded and its channel closed, which ends the stream, and the client resumes with `Last-Event-ID`.
 - **Limits** -- Hard cap of 1000 concurrent SSE clients per broker (`maxSubscribers`) and 20 per client key (`maxSubscribersPerClient`; the key is the authenticated user ID, falling back to the client IP). `Subscribe` returns `ErrTooManySubscribers` / `ErrTooManyClientSubscribers`.
 - **Marshal once** -- The event is JSON-marshaled a single time and the same bytes are shared across all subscriber channels, so REST and SSE payloads can never drift (both marshal the same model structs).
@@ -640,7 +640,7 @@ The router's `beforeEach` hook redirects unauthenticated users to `/login` unles
 - **Heartbeat** -- 15-second interval keeps connections alive through proxies; every write carries a 30s deadline so a dead client can't wedge a handler.
 - **Backfill** -- Up to 100 recent events sent on connect, avoiding empty initial state. A resume that misses more than 100 events gets `event: resync` and the SPA reloads history.
 - **Lifetime** -- Every stream ends after 5 minutes, give or take 45 s drawn per stream so reconnects do not line up, and the client reconnects through auth again, so withdrawn credentials stop receiving events within 5 minutes 45 seconds.
-- **Drop-on-full** -- Slow clients get events dropped rather than blocking the broadcast loop.
+- **Evict-on-full** -- Slow clients are disconnected and resync, rather than blocking the broadcast loop.
 - **Byte budget** -- A client more than 16 MiB of events behind is disconnected and resumes from its last event, so a slow reader holds a bounded share of API heap.
 
 ### rsyslog
