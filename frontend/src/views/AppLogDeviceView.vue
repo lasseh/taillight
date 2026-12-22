@@ -26,7 +26,7 @@ const props = defineProps<{
 }>()
 
 const hostnameRef = computed(() => props.hostname)
-const { events: deviceLogs } = useAppLogDeviceLogs(hostnameRef)
+const { events: deviceLogs, loaded: logsLoaded } = useAppLogDeviceLogs(hostnameRef)
 
 const summaryCollapsed = useDeviceSummaryCollapsed()
 
@@ -113,7 +113,7 @@ async function fetchData() {
 }
 
 // Update summary stats in real-time from SSE events.
-const { baseline } = useDeviceSummaryLive(deviceLogs, (event) => {
+const { baseline } = useDeviceSummaryLive(deviceLogs, logsLoaded, (event) => {
   const s = summary.value
   if (!s) return
   s.total_count++

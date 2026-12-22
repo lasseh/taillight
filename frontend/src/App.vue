@@ -67,9 +67,28 @@ const netlogStream = useNetlogStream()
 const applogStream = useAppLogStream()
 const { notifySrvlog, notifyNetlog, notifyApplog } = useNotifications()
 
-const connected = computed(
-  () =>
-    srvlogStream.connected.value || netlogStream.connected.value || applogStream.connected.value,
+// On a feed only its own stream counts. Elsewhere any stream shows that the
+// server is there.
+const streams = { srvlog: srvlogStream, netlog: netlogStream, applog: applogStream }
+const streamConnected = computed(() => {
+  const current = streams[route.name as keyof typeof streams]
+  return current
+    ? current.connected.value
+    : Object.values(streams).some((stream) => stream.connected.value)
+})
+
+// Every stream ends and reconnects about every five minutes, so the badge
+// waits before it reports an outage. ConnectionBanner has its own delay.
+const connected = ref(false)
+let lostTimer: ReturnType<typeof setTimeout> | undefined
+watch(
+  streamConnected,
+  (up) => {
+    clearTimeout(lostTimer)
+    if (up) connected.value = true
+    else lostTimer = setTimeout(() => (connected.value = false), 5000)
+  },
+  { immediate: true },
 )
 
 const isHistoricalMode = computed(() => {
@@ -185,6 +204,7 @@ router.isReady().then(() => {
 
 onUnmounted(() => {
   stopStreams()
+  clearTimeout(lostTimer)
 })
 
 // Global error boundary — catches uncaught errors from child components.
@@ -220,7 +240,7 @@ onErrorCaptured((err) => {
       <FilterBar v-if="route.name === 'srvlog'" />
       <AppLogFilterBar v-if="route.name === 'applog'" />
     </template>
-    <ConnectionBanner :connected="connected" />
+    <ConnectionBanner :connected="streamConnected" />
     <main class="flex min-h-0 flex-1 flex-col">
       <router-view v-slot="{ Component }">
         <KeepAlive include="NetlogListView,SrvlogListView,AppLogListView">

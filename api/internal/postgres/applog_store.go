@@ -10,6 +10,7 @@ import (
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/lasseh/taillight/internal/model"
 )
@@ -30,29 +31,38 @@ var allowedAppLogMetaColumns = map[string]struct{}{
 	"host":      {},
 }
 
+const insertAppLogSQL = `INSERT INTO applog_events
+		(timestamp, level, service, component, host, msg, source, attrs, source_ip, api_key_id)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::inet, $10)
+	RETURNING id, received_at, timestamp, level, service, component, host, msg, source, attrs,
+	          source_ip::text, api_key_id`
+
+func insertAppLogArgs(e model.AppLogEvent) []any {
+	return []any{
+		e.Timestamp, e.Level, e.Service, e.Component, e.Host, e.Msg, e.Source, []byte(e.Attrs),
+		e.SourceIP, e.APIKeyID,
+	}
+}
+
 // InsertLogBatch inserts a batch of log events using pgx Batch API for efficiency.
-// Returns the inserted events with populated ID and ReceivedAt.
+// Returns the inserted events with populated ID and ReceivedAt. When Postgres
+// refuses the content of an entry, only that entry is left out of the result.
 func (s *Store) InsertLogBatch(ctx context.Context, events []model.AppLogEvent) ([]model.AppLogEvent, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
+	inserted, err := s.insertLogBatch(ctx, events)
+	if isDataException(err) {
+		// The batch is one implicit transaction, so nothing was stored.
+		return s.insertLogsSingly(ctx, events)
+	}
+	return inserted, err
+}
 
+func (s *Store) insertLogBatch(ctx context.Context, events []model.AppLogEvent) ([]model.AppLogEvent, error) {
 	batch := &pgx.Batch{}
-	const insertSQL = `INSERT INTO applog_events
-			(timestamp, level, service, component, host, msg, source, attrs, source_ip, api_key_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::inet, $10)
-		RETURNING id, received_at, timestamp, level, service, component, host, msg, source, attrs,
-		          source_ip::text, api_key_id`
-
 	for _, e := range events {
-		var attrsBytes []byte
-		if e.Attrs != nil {
-			attrsBytes = []byte(e.Attrs)
-		}
-		batch.Queue(insertSQL,
-			e.Timestamp, e.Level, e.Service, e.Component, e.Host, e.Msg, e.Source, attrsBytes,
-			e.SourceIP, e.APIKeyID,
-		)
+		batch.Queue(insertAppLogSQL, insertAppLogArgs(e)...)
 	}
 
 	results := s.pool.SendBatch(ctx, batch)
@@ -60,19 +70,9 @@ func (s *Store) InsertLogBatch(ctx context.Context, events []model.AppLogEvent) 
 	inserted := make([]model.AppLogEvent, 0, len(events))
 	for range events {
 		var e model.AppLogEvent
-		var attrs []byte
-		err := results.QueryRow().Scan(
-			&e.ID, &e.ReceivedAt, &e.Timestamp,
-			&e.Level, &e.Service, &e.Component,
-			&e.Host, &e.Msg, &e.Source, &attrs,
-			&e.SourceIP, &e.APIKeyID,
-		)
-		if err != nil {
+		if err := scanAppLog(results.QueryRow(), &e); err != nil {
 			results.Close() //nolint:errcheck // error-path cleanup; scan error already returned.
 			return nil, fmt.Errorf("insert log event: %w", err)
-		}
-		if attrs != nil {
-			e.Attrs = json.RawMessage(attrs)
 		}
 		inserted = append(inserted, e)
 	}
@@ -82,6 +82,30 @@ func (s *Store) InsertLogBatch(ctx context.Context, events []model.AppLogEvent) 
 	}
 
 	return inserted, nil
+}
+
+// insertLogsSingly inserts events one at a time and skips those whose content
+// Postgres refuses. Any other error ends the pass.
+func (s *Store) insertLogsSingly(ctx context.Context, events []model.AppLogEvent) ([]model.AppLogEvent, error) {
+	inserted := make([]model.AppLogEvent, 0, len(events))
+	for i := range events {
+		var e model.AppLogEvent
+		err := scanAppLog(s.pool.QueryRow(ctx, insertAppLogSQL, insertAppLogArgs(events[i])...), &e)
+		if isDataException(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("insert log event: %w", err)
+		}
+		inserted = append(inserted, e)
+	}
+	return inserted, nil
+}
+
+// isDataException reports whether Postgres refused a value (SQLSTATE class 22).
+func isDataException(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "22")
 }
 
 // GetAppLog returns a single log event by ID.
@@ -251,19 +275,20 @@ func (s *Store) GetAppLogSeverityVolume(ctx context.Context, interval model.Volu
 }
 
 // GetAppLogSummary returns summary statistics for the given range.
-// Uses applog_summary_hourly continuous aggregate.
+// Uses applog_summary_hourly for whole hours (see eventCounts).
 func (s *Store) GetAppLogSummary(ctx context.Context, rangeDur time.Duration) (model.AppLogSummary, error) {
 	since := time.Now().UTC().Add(-rangeDur)
 	prevStart := since.Add(-rangeDur)
+	counts := eventCounts("applog_summary_hourly", "applog_events", "service, level")
 
-	// Get current totals by level from the continuous aggregate.
+	// Get current totals by level.
 	query := `SELECT level, SUM(cnt) AS cnt
-	          FROM applog_summary_hourly
+	          FROM ` + counts + `
 	          WHERE bucket >= $1
 	          GROUP BY level
 	          ORDER BY level`
 
-	rows, err := s.pool.Query(ctx, query, since)
+	rows, err := s.pool.Query(ctx, query, since, prevStart)
 	if err != nil {
 		return model.AppLogSummary{}, fmt.Errorf("applog summary query: %w", err)
 	}
@@ -298,8 +323,8 @@ func (s *Store) GetAppLogSummary(ctx context.Context, rangeDur time.Duration) (m
 	// Get previous period total for trend calculation.
 	var prevTotal int64
 	err = s.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(cnt), 0) FROM applog_summary_hourly WHERE bucket >= $1 AND bucket < $2`,
-		prevStart, since).Scan(&prevTotal)
+		`SELECT COALESCE(SUM(cnt), 0)::bigint FROM `+counts+` WHERE bucket >= $2 AND bucket < $1`,
+		since, prevStart).Scan(&prevTotal)
 	if err != nil {
 		return model.AppLogSummary{}, fmt.Errorf("prev total query: %w", err)
 	}
@@ -308,15 +333,15 @@ func (s *Store) GetAppLogSummary(ctx context.Context, rangeDur time.Duration) (m
 		summary.Trend = float64(summary.Total-prevTotal) / float64(prevTotal) * 100
 	}
 
-	// Get top services from the continuous aggregate.
+	// Get top services.
 	svcQuery := `SELECT service, SUM(cnt) AS cnt
-	             FROM applog_summary_hourly
+	             FROM ` + counts + `
 	             WHERE bucket >= $1
 	             GROUP BY service
 	             ORDER BY cnt DESC
-	             LIMIT $2`
+	             LIMIT $3`
 
-	svcRows, err := s.pool.Query(ctx, svcQuery, since, topSourcesLimit)
+	svcRows, err := s.pool.Query(ctx, svcQuery, since, prevStart, topSourcesLimit)
 	if err != nil {
 		return model.AppLogSummary{}, fmt.Errorf("top services query: %w", err)
 	}
@@ -368,14 +393,14 @@ func applyAppLogFilter(qb sq.SelectBuilder, f model.AppLogFilter) sq.SelectBuild
 	}
 	if f.Level != "" {
 		// Level filter means "at or above this level".
-		rank := model.AppLogLevelRank(f.Level)
-		levels := appLogLevelsAtOrAbove(rank)
-		if len(levels) > 0 {
+		if levels := model.AppLogLevelsAtLeast(f.Level); len(levels) > 0 {
 			qb = qb.Where(sq.Eq{"level": levels})
 		}
 	}
 	if f.Search != "" {
-		qb = qb.Where("search_vector @@ plainto_tsquery('simple', ?)", f.Search)
+		// The same meaning as AppLogFilter.Matches and the browser's filter.
+		pattern := "%" + escapeLike(f.Search) + "%"
+		qb = qb.Where("(msg ILIKE ? OR attrs::text ILIKE ?)", pattern, pattern)
 	}
 	if f.From != nil {
 		qb = qb.Where(sq.GtOrEq{"received_at": *f.From})
@@ -384,17 +409,6 @@ func applyAppLogFilter(qb sq.SelectBuilder, f model.AppLogFilter) sq.SelectBuild
 		qb = qb.Where(sq.LtOrEq{"received_at": *f.To})
 	}
 	return qb
-}
-
-// appLogLevelsAtOrAbove returns all level strings with rank >= minRank.
-func appLogLevelsAtOrAbove(minRank int) []string {
-	var levels []string
-	for level, rank := range model.ValidAppLogLevels {
-		if rank >= minRank {
-			levels = append(levels, level)
-		}
-	}
-	return levels
 }
 
 func collectAppLogs(rows pgx.Rows) ([]model.AppLogEvent, error) {
@@ -478,25 +492,20 @@ func (s *Store) GetAppLogDeviceSummary(ctx context.Context, host string) (model.
 	// Uses the pre-computed msg_pattern column (populated by trigger on INSERT)
 	// so no regex runs at query time. Rows with empty msg_pattern (pre-migration
 	// data) are excluded — fully populated within 24h of deploying migration 000012.
-	// CTE aggregates per pattern, then joins back to get level from the
-	// actual latest event (max id) — avoids max-severity / max-id mismatch.
+	// The level is that of the latest event (max id), the one the row links to.
 	msgSince := time.Now().UTC().Add(-24 * time.Hour)
 	batch.Queue(
-		`WITH agg AS (
-		     SELECT msg_pattern AS pattern,
-		         min(msg) AS sample,
-		         count(*) AS cnt,
-		         max(id) AS latest_id,
-		         max(received_at) AS latest_at
-		     FROM applog_events
-		     WHERE host = $1 AND received_at >= $2 AND msg_pattern != ''
-		     GROUP BY msg_pattern
-		     ORDER BY cnt DESC, msg_pattern
-		     LIMIT 10
-		 )
-		 SELECT a.pattern, a.sample, a.cnt, a.latest_id, a.latest_at, e.level
-		 FROM agg a
-		 JOIN applog_events e ON e.id = a.latest_id`,
+		`SELECT msg_pattern,
+		     min(msg) AS sample,
+		     count(*) AS cnt,
+		     max(id) AS latest_id,
+		     max(received_at) AS latest_at,
+		     last(level, id) AS level
+		 FROM applog_events
+		 WHERE host = $1 AND received_at >= $2 AND msg_pattern != ''
+		 GROUP BY msg_pattern
+		 ORDER BY cnt DESC, msg_pattern
+		 LIMIT 10`,
 		host, msgSince,
 	)
 

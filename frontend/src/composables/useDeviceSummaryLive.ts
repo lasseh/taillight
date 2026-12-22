@@ -7,9 +7,12 @@ import { watch, type Ref } from 'vue'
 // in-place mutation, and watching `.length` misses additions once the buffer is
 // capped at 200. `apply` owns the feed-specific mutation (severity vs level
 // breakdown, critical vs error bucket); this composable owns only the
-// fire-once-per-new-event mechanics and the high-water cursor.
+// fire-once-per-new-event mechanics and the high-water cursor. `loaded` tells
+// when deviceLogs holds its page of history: those events are in the summary
+// already, whichever of the two replies arrives first.
 export function useDeviceSummaryLive<T extends { id: number }>(
   deviceLogs: Ref<T[]>,
+  loaded: Ref<boolean>,
   apply: (event: T) => void,
 ) {
   // Only events newer than the cursor are applied. The DB poll already counts
@@ -22,19 +25,17 @@ export function useDeviceSummaryLive<T extends { id: number }>(
     cursor = deviceLogs.value[0]?.id ?? 0
   }
 
-  watch(
-    () => deviceLogs.value[0]?.id,
-    () => {
-      const logs = deviceLogs.value
-      if (logs.length === 0) return
-      // Newest-first: walk from the front until we reach an already-seen id.
-      for (const event of logs) {
-        if (event.id <= cursor) break
-        apply(event)
-      }
-      cursor = logs[0]!.id
-    },
-  )
+  watch([() => deviceLogs.value[0]?.id, loaded], (_, [, wasLoaded]) => {
+    if (!loaded.value || !wasLoaded) return baseline()
+    const logs = deviceLogs.value
+    if (logs.length === 0) return
+    // Newest-first: walk from the front until we reach an already-seen id.
+    for (const event of logs) {
+      if (event.id <= cursor) break
+      apply(event)
+    }
+    cursor = logs[0]!.id
+  })
 
   return { baseline }
 }

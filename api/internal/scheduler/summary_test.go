@@ -2,7 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lasseh/taillight/internal/model"
@@ -25,6 +29,11 @@ func (f *fakeSummaryStore) UpdateSummaryScheduleLastRun(_ context.Context, id in
 		f.lastRuns = make(map[int64]time.Time)
 	}
 	f.lastRuns[id] = t
+	for i := range f.schedules {
+		if f.schedules[i].ID == id {
+			f.schedules[i].LastRunAt = &t
+		}
+	}
 	return nil
 }
 
@@ -48,11 +57,28 @@ func (f *fakeSummaryStore) GetTopIssues(context.Context, time.Time, []string, *i
 type fakeSummarySender struct {
 	reports  []notification.SummaryReport
 	channels [][]int64
+	err      error
 }
 
-func (f *fakeSummarySender) SendSummary(_ context.Context, report notification.SummaryReport, channelIDs []int64) {
+func (f *fakeSummarySender) SendSummary(_ context.Context, report notification.SummaryReport, channelIDs []int64) error {
 	f.reports = append(f.reports, report)
 	f.channels = append(f.channels, channelIDs)
+	return f.err
+}
+
+// stuckSummarySender records each report and then blocks until ctx is done,
+// like a send that keeps retrying a channel that is down.
+type stuckSummarySender struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (f *stuckSummarySender) SendSummary(ctx context.Context, report notification.SummaryReport, _ []int64) error {
+	f.mu.Lock()
+	f.sent = append(f.sent, report.Schedule.Name)
+	f.mu.Unlock()
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func newTestSummaryScheduler(store *fakeSummaryStore, sender *fakeSummarySender, now time.Time) *SummaryScheduler {
@@ -98,8 +124,10 @@ func TestSummarySchedulerIsDue(t *testing.T) {
 	}{
 		{name: "daily fires within scheduled minute", frequency: freqDaily, now: base, want: true},
 		{name: "daily not due one minute early", frequency: freqDaily, now: base.Add(-time.Minute), want: false},
-		{name: "daily not due one minute late", frequency: freqDaily, now: base.Add(time.Minute), want: false},
-		{name: "daily has no firing window unlike analysis", frequency: freqDaily, now: base.Add(3 * time.Minute), want: false},
+		{name: "daily still fires a few minutes late", frequency: freqDaily, now: base.Add(3 * time.Minute), want: true},
+		{name: "daily not due past the firing window", frequency: freqDaily, now: base.Add(firingWindow), want: false},
+		{name: "weekly fires late across midnight", frequency: freqWeekly, timeOfDay: "23:58", dayOfWeek: new(weekday), now: time.Date(2026, time.June, 18, 0, 1, 0, 0, time.UTC), want: true},
+		{name: "a time the clock change skips fires an hour later", frequency: freqDaily, timezone: "Europe/Oslo", timeOfDay: "02:30", now: time.Date(2026, time.March, 29, 1, 30, 30, 0, time.UTC), want: true},
 		{name: "weekly fires on matching day", frequency: freqWeekly, dayOfWeek: new(weekday), now: base, want: true},
 		{name: "weekly not due on other day", frequency: freqWeekly, dayOfWeek: new((weekday + 1) % 7), now: base, want: false},
 		{name: "weekly never fires with nil day_of_week", frequency: freqWeekly, now: base, want: false},
@@ -163,6 +191,7 @@ func TestSummarySchedulerTick(t *testing.T) {
 	s := newTestSummaryScheduler(store, sender, base)
 
 	s.tick(context.Background())
+	s.sends.Wait()
 
 	if len(sender.reports) != 1 {
 		t.Fatalf("sent reports = %d, want 1", len(sender.reports))
@@ -194,5 +223,55 @@ func TestSummarySchedulerTick(t *testing.T) {
 	}
 	if got, ok := store.lastRuns[due.ID]; !ok || !got.Equal(base) {
 		t.Errorf("last_run_at = %v (ok=%v), want %v", got, ok, base)
+	}
+}
+
+// TestSummarySchedulerSlowSendHoldsUpNothing runs the real tick loop past
+// 07:00 with two daily schedules whose sends never finish. Each must start
+// exactly once.
+func TestSummarySchedulerSlowSendHoldsUpNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Now().UTC().Add(10 * time.Minute).Format("15:04")
+		daily := func(id int64, name string) notification.SummarySchedule {
+			return notification.SummarySchedule{
+				ID: id, Name: name, Enabled: true, Frequency: freqDaily, TimeOfDay: at, Timezone: "UTC",
+			}
+		}
+		store := &fakeSummaryStore{schedules: []notification.SummarySchedule{daily(1, "first"), daily(2, "second")}}
+		sender := &stuckSummarySender{}
+		s := NewSummaryScheduler(store, sender, testLogger())
+
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := make(chan struct{})
+		go func() { s.Start(ctx); close(stopped) }()
+		time.Sleep(30 * time.Minute)
+		cancel()
+		<-stopped
+
+		slices.Sort(sender.sent)
+		if want := []string{"first", "second"}; !slices.Equal(sender.sent, want) {
+			t.Errorf("sent = %v, want %v once each", sender.sent, want)
+		}
+	})
+}
+
+func TestSummarySchedulerTriggerSchedule(t *testing.T) {
+	store := &fakeSummaryStore{schedules: []notification.SummarySchedule{{ID: 1, Name: "daily", Frequency: freqDaily}}}
+	sender := &fakeSummarySender{}
+	s := newTestSummaryScheduler(store, sender, time.Now())
+
+	if err := s.TriggerSchedule(t.Context(), 1); err != nil {
+		t.Fatalf("TriggerSchedule: %v", err)
+	}
+	if len(sender.reports) != 1 {
+		t.Errorf("sent reports = %d, want 1", len(sender.reports))
+	}
+	if len(store.lastRuns) != 0 {
+		t.Errorf("last_run_at stamped by a manual send: %v", store.lastRuns)
+	}
+
+	sender.err = errors.New("channel down")
+	if err := s.TriggerSchedule(t.Context(), 1); !errors.Is(err, ErrNotDelivered) {
+		t.Errorf("TriggerSchedule with a failing channel = %v, want ErrNotDelivered", err)
 	}
 }

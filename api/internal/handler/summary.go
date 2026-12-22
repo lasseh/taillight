@@ -196,6 +196,10 @@ func (h *SummaryHandler) TriggerSchedule(w http.ResponseWriter, r *http.Request)
 
 	if err := h.scheduler.TriggerSchedule(r.Context(), id); err != nil {
 		LoggerFromContext(r.Context()).Error("trigger summary schedule", "id", id, "err", err)
+		if errors.Is(err, scheduler.ErrNotDelivered) {
+			writeError(w, http.StatusBadGateway, "delivery_failed", "not delivered to every channel, see the notification log")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to trigger summary")
 		return
 	}

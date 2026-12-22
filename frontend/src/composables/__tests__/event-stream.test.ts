@@ -9,8 +9,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createEventStream } from '@/composables/useEventStream'
 
+const checkSession = vi.hoisted(() => vi.fn(() => Promise.resolve()))
+vi.mock('@/lib/api', () => ({ checkSession }))
+
 class FakeEventSource {
   static instances: FakeEventSource[] = []
+  static CLOSED = 2
+  readyState = 1
   url: string
   onopen: (() => void) | null = null
   onerror: (() => void) | null = null
@@ -40,6 +45,11 @@ class FakeEventSource {
     this.onopen?.()
   }
   fail() {
+    this.readyState = 0 // the browser would reconnect by itself
+    this.onerror?.()
+  }
+  refuse() {
+    this.readyState = FakeEventSource.CLOSED // answered with an HTTP error
     this.onerror?.()
   }
   emit(name: string, init: MessageEventInit = {}) {
@@ -69,6 +79,21 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+describe('ended session', () => {
+  it('asks about the session only when the server refused the stream', () => {
+    checkSession.mockClear()
+    stream = createEventStream('/x', 'x')
+    stream.start()
+    last().fail()
+    expect(checkSession).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1000)
+    last().refuse()
+    expect(checkSession).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(30_000) // and keeps trying, whatever the answer
+    expect(FakeEventSource.instances.length).toBeGreaterThan(2)
+  })
 })
 
 describe('backoff', () => {

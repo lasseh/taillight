@@ -4,7 +4,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { ApiError } from '@/lib/api'
 import { config } from '@/lib/config'
-import { features } from '@/lib/features'
+import { features, featuresLoaded, loadFeatures } from '@/lib/features'
 import LogoMark from '@/components/logo/LogoMark.vue'
 
 const router = useRouter()
@@ -33,7 +33,7 @@ const error = ref(
 )
 const loading = ref(false)
 
-const oidcEnabled = features().oidc
+const oidcEnabled = ref(features().oidc)
 // Full-page navigation: the backend redirects to the identity provider and
 // eventually back with the session cookie set — the SPA never sees tokens.
 const oidcLoginUrl = `${config.apiUrl}/api/v1/auth/oidc/login?redirect=${encodeURIComponent(redirectTarget)}`
@@ -41,44 +41,34 @@ const oidcLoginUrl = `${config.apiUrl}/api/v1/auth/oidc/login?redirect=${encodeU
 // Re-check auth periodically while on the login page. Handles auth-disabled
 // mode where the API was temporarily unreachable on first load: once the API
 // recovers and returns an anonymous user, redirect to home automatically.
-let retryTimer: ReturnType<typeof setInterval> | undefined
+// While the API is away this goes on without end, as the page says it does.
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+let left = false
 
-function startRetryTimer() {
-  if (retryTimer) clearInterval(retryTimer)
-  let attempts = 0
-  retryTimer = setInterval(async () => {
-    if (++attempts > 30) {
-      clearInterval(retryTimer)
-      retryTimer = undefined
-      return
-    }
-    await auth.init()
-    if (auth.user) {
-      clearInterval(retryTimer)
-      retryTimer = undefined
-      router.replace(redirectTarget)
-    }
-  }, 2000)
-}
-
-async function handleRetry() {
+async function check(attempt = 1) {
+  clearTimeout(retryTimer)
   await auth.init()
+  if (left) return
   if (auth.user) {
     router.replace(redirectTarget)
     return
   }
-  if (!auth.apiError) return
-  startRetryTimer()
+  if (!auth.apiError && !featuresLoaded()) {
+    // The API was away when the page loaded: ask again if there is SSO.
+    await loadFeatures()
+    oidcEnabled.value = features().oidc
+  }
+  if (left || (attempt >= 30 && !auth.apiError)) return
+  retryTimer = setTimeout(() => check(attempt + 1), attempt < 30 ? 2000 : 10_000)
 }
 
 onMounted(() => {
-  if (!auth.user) {
-    startRetryTimer()
-  }
+  if (!auth.user) retryTimer = setTimeout(check, 2000)
 })
 
 onUnmounted(() => {
-  if (retryTimer) clearInterval(retryTimer)
+  left = true
+  clearTimeout(retryTimer)
 })
 
 async function handleSubmit() {
@@ -93,7 +83,8 @@ async function handleSubmit() {
     await auth.login(username.value, password.value)
     router.push(redirectTarget)
   } catch (e) {
-    if (e instanceof ApiError && e.status >= 502 && e.status <= 504) {
+    const refused = e instanceof ApiError && e.code === 'directory_unavailable'
+    if (e instanceof ApiError && e.status >= 502 && e.status <= 504 && !refused) {
       error.value = 'API is unreachable — it may be down or restarting'
     } else if (e instanceof ApiError) {
       error.value = e.message
@@ -120,7 +111,7 @@ async function handleSubmit() {
         <div class="api-error">
           <p class="api-error-code">{{ auth.apiError }}</p>
           <p class="api-error-detail">Retrying automatically in the background...</p>
-          <button type="button" class="btn" @click="handleRetry">Retry now</button>
+          <button type="button" class="btn" @click="check()">Retry now</button>
         </div>
       </template>
 

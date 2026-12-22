@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -101,6 +102,73 @@ func TestIntegration_VolumeCapsHostGroups(t *testing.T) {
 	}
 }
 
+// TestIntegration_SummariesCountTheWholeRange puts events a minute inside and
+// a minute outside each edge of the current and the previous period, and
+// checks that the summaries and the hosts list count to the minute, whatever
+// the time of the hour is.
+func TestIntegration_SummariesCountTheWholeRange(t *testing.T) {
+	pool := testPool(t)
+	store := NewStore(pool)
+	ctx := context.Background()
+
+	for _, rangeDur := range []time.Duration{time.Hour, 24 * time.Hour} {
+		t.Run(rangeDur.String(), func(t *testing.T) {
+			tables := []string{"srvlog_events", "netlog_events", "applog_events"}
+			truncate(t, pool, tables...)
+			t.Cleanup(func() { truncate(t, pool, tables...) })
+			now := time.Now().UTC()
+			for _, age := range []time.Duration{
+				time.Minute, rangeDur - time.Minute, // current period
+				rangeDur + time.Minute, 2*rangeDur - time.Minute, // previous period
+				2*rangeDur + time.Minute, // before both
+			} {
+				at := now.Add(-age)
+				insertSrvlogEvent(t, pool, at, "edge-1", "", 3, "tick")
+				insertNetlogEvent(t, pool, at, "edge-1", "", 6, "tick")
+				insertAppLogEvent(t, pool, at, "api", "", "edge-1", "INFO", "tick", "")
+			}
+			check := func(name string, total int64, trend float64, want int64) {
+				if total != want || trend != 0 {
+					t.Errorf("%s = %d events, trend %+.0f%%; want %d and 0%%", name, total, trend, want)
+				}
+			}
+			for name, get := range map[string]func(context.Context, time.Duration) (model.SyslogSummary, error){
+				"srvlog": store.GetSrvlogSummary, "netlog": store.GetNetlogSummary,
+			} {
+				s, err := get(ctx, rangeDur)
+				if err != nil {
+					t.Fatalf("%s summary: %v", name, err)
+				}
+				check(name+" summary", s.Total, s.Trend, 2)
+				if len(s.TopHosts) != 1 || s.TopHosts[0].Count != 2 {
+					t.Errorf("%s top hosts = %+v, want edge-1 with 2", name, s.TopHosts)
+				}
+			}
+			a, err := store.GetAppLogSummary(ctx, rangeDur)
+			if err != nil {
+				t.Fatalf("applog summary: %v", err)
+			}
+			check("applog summary", a.Total, a.Trend, 2)
+			if len(a.TopServices) != 1 || a.TopServices[0].Count != 2 {
+				t.Errorf("top services = %+v, want api with 2", a.TopServices)
+			}
+
+			page, err := store.ListHosts(ctx, model.HostQuery{RangeDur: rangeDur, Sort: "hostname", Limit: 10})
+			if err != nil {
+				t.Fatalf("ListHosts: %v", err)
+			}
+			if len(page.Hosts) != 1 {
+				t.Fatalf("hosts = %+v, want edge-1 only", page.Hosts)
+			}
+			h := page.Hosts[0]
+			check("host", h.TotalCount, h.Trend, 4)
+			if h.ErrorCount != 2 || len(h.SeverityBreakdown) != 2 || h.SeverityBreakdown[0].Count != 2 {
+				t.Errorf("host errors = %d, breakdown %+v; want 2 errors", h.ErrorCount, h.SeverityBreakdown)
+			}
+		})
+	}
+}
+
 // TestIntegration_ListHostsPaginatesAndFilters seeds more hostnames than one
 // page and checks the hosts index pages, counts, searches, filters and sorts
 // in SQL.
@@ -192,5 +260,51 @@ func TestIntegration_ListHostsPaginatesAndFilters(t *testing.T) {
 				t.Errorf("first host = %v, want %s", page.Hosts, tt.first)
 			}
 		})
+	}
+}
+
+// The severity of a top message is that of the newest event in the group, not
+// of any event in it.
+func TestIntegration_DeviceTopMessages(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "srvlog_events", "netlog_events", "applog_events")
+	store := NewStore(pool)
+	ctx := context.Background()
+
+	at := time.Now().UTC().Add(-time.Hour)
+	for i, sev := range []int{2, 6, 4} {
+		at, msg := at.Add(time.Duration(i)*time.Minute), fmt.Sprintf("link %d down", i)
+		insertSrvlogEvent(t, pool, at, "h", "", sev, msg)
+		insertNetlogEvent(t, pool, at, "h", "", sev, msg)
+		insertAppLogEvent(t, pool, at, "svc", "", "h", []string{"FATAL", "INFO", "WARN"}[i], msg, "")
+	}
+
+	srvlog, err := store.GetSrvlogDeviceSummary(ctx, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	netlog, err := store.GetNetlogDeviceSummary(ctx, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for feed, top := range map[string][]model.TopMessage{"srvlog": srvlog.TopMessages, "netlog": netlog.TopMessages} {
+		if len(top) != 1 || top[0].Count != 3 || top[0].Severity != 4 {
+			t.Errorf("%s top messages = %+v, want one group of 3 with severity 4", feed, top)
+		}
+	}
+	applog, err := store.GetAppLogDeviceSummary(ctx, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if top := applog.TopMessages; len(top) != 1 || top[0].Count != 3 || top[0].Level != "WARN" {
+		t.Errorf("applog top messages = %+v, want one group of 3 with level WARN", top)
+	}
+
+	unknown, err := store.GetSrvlogDeviceSummary(ctx, "no-such-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknown.FromhostIP != "" {
+		t.Errorf("address of an unknown host = %q, want none", unknown.FromhostIP)
 	}
 }

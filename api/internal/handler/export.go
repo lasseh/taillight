@@ -16,7 +16,9 @@ const (
 	exportPageSize = 1000
 	exportMaxRows  = 100_000
 	exportMaxSpan  = 30 * 24 * time.Hour // 30 days.
-	exportFlushDL  = 30 * time.Second    // Write deadline per page.
+	// exportPageDL is the write deadline per page. It also runs while the page
+	// is queried, which statement_timeout allows 60 seconds.
+	exportPageDL = 90 * time.Second
 )
 
 // ExportSrvlogStore is the subset of SrvlogStore needed for export.
@@ -57,40 +59,10 @@ func (h *ExportHandler) ExportSrvlogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_time_range", err.Error())
 		return
 	}
-
-	setExportHeaders(w, exportFilename("srvlog", filter.Hostname))
-	cw := csv.NewWriter(w)
-	cw.Write(srvlogCSVHeader) //nolint:errcheck // CSV write to response; errors caught by Flush.
-	cw.Flush()
-
-	rc := http.NewResponseController(w)
-	var cursor *model.Cursor
-	total := 0
-	for {
-		if r.Context().Err() != nil {
-			return
-		}
-		_ = rc.SetWriteDeadline(time.Now().Add(exportFlushDL))
-
-		events, next, err := h.srvlog.ListSrvlogs(r.Context(), filter, cursor, exportPageSize)
-		if err != nil {
-			if isClientGone(r) {
-				return
-			}
-			LoggerFromContext(r.Context()).Error("export srvlogs failed", "err", err)
-			return // Headers already sent; cannot write error response.
-		}
-		for i := range events {
-			cw.Write(srvlogToRecord(&events[i])) //nolint:errcheck // CSV write to response; errors caught by Flush.
-		}
-		cw.Flush()
-
-		total += len(events)
-		if next == nil || total >= exportMaxRows {
-			break
-		}
-		cursor = next
-	}
+	exportCSV(w, r, exportFilename("srvlog", filter.Hostname), srvlogCSVHeader, srvlogToRecord,
+		func(ctx context.Context, cursor *model.Cursor) ([]model.SrvlogEvent, *model.Cursor, error) {
+			return h.srvlog.ListSrvlogs(ctx, filter, cursor, exportPageSize)
+		})
 }
 
 // ExportNetlogs handles GET /api/v1/netlog/export.
@@ -104,40 +76,10 @@ func (h *ExportHandler) ExportNetlogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_time_range", err.Error())
 		return
 	}
-
-	setExportHeaders(w, exportFilename("netlog", filter.Hostname))
-	cw := csv.NewWriter(w)
-	cw.Write(srvlogCSVHeader) //nolint:errcheck // CSV write to response; errors caught by Flush.
-	cw.Flush()
-
-	rc := http.NewResponseController(w)
-	var cursor *model.Cursor
-	total := 0
-	for {
-		if r.Context().Err() != nil {
-			return
-		}
-		_ = rc.SetWriteDeadline(time.Now().Add(exportFlushDL))
-
-		events, next, err := h.netlog.ListNetlogs(r.Context(), filter, cursor, exportPageSize)
-		if err != nil {
-			if isClientGone(r) {
-				return
-			}
-			LoggerFromContext(r.Context()).Error("export netlogs failed", "err", err)
-			return
-		}
-		for i := range events {
-			cw.Write(netlogToRecord(&events[i])) //nolint:errcheck // CSV write to response; errors caught by Flush.
-		}
-		cw.Flush()
-
-		total += len(events)
-		if next == nil || total >= exportMaxRows {
-			break
-		}
-		cursor = next
-	}
+	exportCSV(w, r, exportFilename("netlog", filter.Hostname), srvlogCSVHeader, netlogToRecord,
+		func(ctx context.Context, cursor *model.Cursor) ([]model.NetlogEvent, *model.Cursor, error) {
+			return h.netlog.ListNetlogs(ctx, filter, cursor, exportPageSize)
+		})
 }
 
 // ExportAppLogs handles GET /api/v1/applog/export.
@@ -151,37 +93,61 @@ func (h *ExportHandler) ExportAppLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_time_range", err.Error())
 		return
 	}
+	exportCSV(w, r, exportFilename("applog", filter.Service), applogCSVHeader, applogToRecord,
+		func(ctx context.Context, cursor *model.Cursor) ([]model.AppLogEvent, *model.Cursor, error) {
+			return h.applog.ListAppLogs(ctx, filter, cursor, exportPageSize)
+		})
+}
 
-	setExportHeaders(w, exportFilename("applog", filter.Service))
-	cw := csv.NewWriter(w)
-	cw.Write(applogCSVHeader) //nolint:errcheck // CSV write to response; errors caught by Flush.
-	cw.Flush()
-
+// exportCSV streams the pages list returns, newest events first. An incomplete
+// file must not pass for a complete one: when exportMaxRows cuts it short the
+// last row says so, and an error after the first page breaks the connection,
+// so the download fails.
+func exportCSV[E any](
+	w http.ResponseWriter, r *http.Request, filename string, header []string, record func(*E) []string,
+	list func(context.Context, *model.Cursor) ([]E, *model.Cursor, error),
+) {
 	rc := http.NewResponseController(w)
+	cw := csv.NewWriter(w)
 	var cursor *model.Cursor
-	total := 0
-	for {
-		if r.Context().Err() != nil {
+	for total := 0; ; {
+		_ = rc.SetWriteDeadline(time.Now().Add(exportPageDL))
+
+		events, next, err := list(r.Context(), cursor)
+		if err != nil {
+			gone := isClientGone(r)
+			if !gone {
+				LoggerFromContext(r.Context()).Error("export failed", "file", filename, "rows_sent", total, "err", err)
+			}
+			if total > 0 {
+				panic(http.ErrAbortHandler)
+			}
+			if !gone {
+				writeError(w, http.StatusInternalServerError, "query_failed", "failed to export events")
+			}
 			return
 		}
-		_ = rc.SetWriteDeadline(time.Now().Add(exportFlushDL))
 
-		events, next, err := h.applog.ListAppLogs(r.Context(), filter, cursor, exportPageSize)
-		if err != nil {
-			if isClientGone(r) {
-				return
-			}
-			LoggerFromContext(r.Context()).Error("export applogs failed", "err", err)
-			return
+		if total == 0 {
+			setExportHeaders(w, filename)
+			cw.Write(header) //nolint:errcheck // CSV write to response; errors caught by Flush.
 		}
 		for i := range events {
-			cw.Write(applogToRecord(&events[i])) //nolint:errcheck // CSV write to response; errors caught by Flush.
+			cw.Write(record(&events[i])) //nolint:errcheck // CSV write to response; errors caught by Flush.
+		}
+		total += len(events)
+		if next != nil && total >= exportMaxRows {
+			note := make([]string, len(header))
+			note[0] = fmt.Sprintf("INCOMPLETE: only the newest %d events are included, export a shorter time range", total)
+			cw.Write(note) //nolint:errcheck // CSV write to response; errors caught by Flush.
+			next = nil
 		}
 		cw.Flush()
-
-		total += len(events)
-		if next == nil || total >= exportMaxRows {
-			break
+		if cw.Error() != nil {
+			panic(http.ErrAbortHandler)
+		}
+		if next == nil {
+			return
 		}
 		cursor = next
 	}

@@ -13,7 +13,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { useNetlogEventStore } from '@/stores/netlog-events'
 import { useSrvlogEventStore } from '@/stores/srvlog-events'
-import { useFocusTrap } from '@/composables/useFocusTrap'
+import ModalShell from '@/components/ModalShell.vue'
 import type { MuteFeed, MuteRule } from '@/types/mute'
 
 const route = useRoute()
@@ -40,9 +40,6 @@ const formProgramname = ref('')
 const formSearch = ref('')
 const formReason = ref('')
 const formDurationMs = ref<number>(DEFAULT_DURATION_MS)
-
-const modalEl = ref<HTMLElement | null>(null)
-useFocusTrap(modalEl)
 
 // Row actions: at most one open "expire in…" chooser or unmute confirmation.
 const expireMenu = ref<number | null>(null)
@@ -308,167 +305,116 @@ onMounted(() => {
       </div>
     </template>
 
-    <!-- Modal overlay -->
-    <Teleport to="body">
-      <Transition name="modal">
-        <div
-          v-if="showModal"
-          class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 pt-10 pb-10"
-          @click.self="closeModal"
-        >
-          <div
-            ref="modalEl"
-            class="bg-t-bg-dark border-t-border w-full max-w-2xl rounded border shadow-xl"
+    <ModalShell
+      :open="showModal"
+      title="Add Mute"
+      save-label="create mute"
+      :saving="saving"
+      :error="saveError"
+      @close="closeModal"
+      @save="saveRule"
+    >
+      <!-- Feed -->
+      <div>
+        <span class="text-t-fg-dark text-sm">Feed</span>
+        <div class="mt-1.5 flex gap-2">
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formFeed === 'netlog'
+                ? 'border-t-fuchsia text-t-fuchsia'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formFeed = 'netlog'"
           >
-            <!-- Modal header -->
-            <div class="border-t-border flex items-center justify-between border-b px-5 py-3">
-              <h3 class="text-t-fg text-sm font-semibold">Add Mute</h3>
-              <button class="text-t-fg-dark hover:text-t-fg text-xs" @click="closeModal">
-                close
-              </button>
-            </div>
-
-            <!-- Modal body -->
-            <div class="space-y-4 px-5 py-4">
-              <!-- Feed -->
-              <div>
-                <span class="text-t-fg-dark text-sm">Feed</span>
-                <div class="mt-1.5 flex gap-2">
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formFeed === 'netlog'
-                        ? 'border-t-fuchsia text-t-fuchsia'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formFeed = 'netlog'"
-                  >
-                    Netlog
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formFeed === 'srvlog'
-                        ? 'border-t-teal text-t-teal'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formFeed = 'srvlog'"
-                  >
-                    Srvlog
-                  </button>
-                </div>
-              </div>
-
-              <!-- Match fields -->
-              <div class="border-t-border space-y-3 border-t pt-3">
-                <div>
-                  <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                    >Match</span
-                  >
-                  <p class="text-t-fg-gutter mt-1 text-xs">
-                    events matching every set field are muted; set at least one
-                  </p>
-                </div>
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Hostname</span>
-                    <input
-                      v-model="formHostname"
-                      type="text"
-                      placeholder="router* or exact"
-                      class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    />
-                  </label>
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Program</span>
-                    <input
-                      v-model="formProgramname"
-                      type="text"
-                      placeholder="exact, e.g. rpd"
-                      class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    />
-                  </label>
-                </div>
-                <label class="block">
-                  <span class="text-t-fg-dark text-xs">Message contains</span>
-                  <input
-                    v-model="formSearch"
-                    type="text"
-                    placeholder="case-insensitive"
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                  />
-                  <span class="text-t-fg-gutter text-xs"
-                    >trim to the stable part, e.g. bundle ae30</span
-                  >
-                </label>
-              </div>
-
-              <!-- Reason -->
-              <label class="block">
-                <span class="text-t-fg-dark text-sm">Reason</span>
-                <input
-                  v-model="formReason"
-                  type="text"
-                  placeholder="e.g. known LACP flap, fix scheduled"
-                  class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                />
-              </label>
-
-              <!-- Expiry -->
-              <div class="border-t-border space-y-2 border-t pt-3">
-                <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                  >Expires in</span
-                >
-                <div class="flex flex-wrap gap-2">
-                  <button
-                    v-for="p in EXPIRY_PRESETS"
-                    :key="p.label"
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formDurationMs === p.ms
-                        ? 'border-t-yellow text-t-yellow'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
-                    "
-                    @click="formDurationMs = p.ms"
-                  >
-                    {{ p.label }}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Modal footer -->
-            <div class="border-t-border flex flex-wrap items-center gap-3 border-t px-5 py-3">
-              <button
-                class="bg-t-bg-highlight text-t-fg hover:brightness-125 border-t-border border px-4 py-2 text-sm transition-all"
-                :disabled="saving"
-                @click="saveRule"
-              >
-                {{ saving ? 'saving...' : 'create mute' }}
-              </button>
-              <button
-                class="text-t-fg-dark hover:text-t-fg text-sm transition-colors"
-                @click="closeModal"
-              >
-                cancel
-              </button>
-              <span v-if="saveError" class="text-t-red text-sm">{{ saveError }}</span>
-            </div>
-          </div>
+            Netlog
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formFeed === 'srvlog'
+                ? 'border-t-teal text-t-teal'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formFeed = 'srvlog'"
+          >
+            Srvlog
+          </button>
         </div>
-      </Transition>
-    </Teleport>
+      </div>
+
+      <!-- Match fields -->
+      <div class="border-t-border space-y-3 border-t pt-3">
+        <div>
+          <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider">Match</span>
+          <p class="text-t-fg-gutter mt-1 text-xs">
+            events matching every set field are muted; set at least one
+          </p>
+        </div>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Hostname</span>
+            <input
+              v-model="formHostname"
+              type="text"
+              placeholder="router* or exact"
+              class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            />
+          </label>
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Program</span>
+            <input
+              v-model="formProgramname"
+              type="text"
+              placeholder="exact, e.g. rpd"
+              class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            />
+          </label>
+        </div>
+        <label class="block">
+          <span class="text-t-fg-dark text-xs">Message contains</span>
+          <input
+            v-model="formSearch"
+            type="text"
+            placeholder="case-insensitive"
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+          />
+          <span class="text-t-fg-gutter text-xs">trim to the stable part, e.g. bundle ae30</span>
+        </label>
+      </div>
+
+      <!-- Reason -->
+      <label class="block">
+        <span class="text-t-fg-dark text-sm">Reason</span>
+        <input
+          v-model="formReason"
+          type="text"
+          placeholder="e.g. known LACP flap, fix scheduled"
+          class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+        />
+      </label>
+
+      <!-- Expiry -->
+      <div class="border-t-border space-y-2 border-t pt-3">
+        <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
+          >Expires in</span
+        >
+        <div class="flex flex-wrap gap-2">
+          <button
+            v-for="p in EXPIRY_PRESETS"
+            :key="p.label"
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formDurationMs === p.ms
+                ? 'border-t-yellow text-t-yellow'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
+            "
+            @click="formDurationMs = p.ms"
+          >
+            {{ p.label }}
+          </button>
+        </div>
+      </div>
+    </ModalShell>
   </div>
 </template>
-
-<style scoped>
-.modal-enter-active,
-.modal-leave-active {
-  transition: opacity 0.15s ease;
-}
-
-.modal-enter-from,
-.modal-leave-to {
-  opacity: 0;
-}
-</style>

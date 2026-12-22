@@ -30,7 +30,6 @@ const auth = useAuthStore()
 const isAdmin = computed(() => auth.user?.is_admin === true)
 
 const reports = ref<AnalysisReportSummary[]>([])
-const loadError = ref('')
 const initialLoading = ref(true)
 
 const showCreate = ref(false)
@@ -276,17 +275,14 @@ const polling = usePolling<AnalysisReportListResponse>(
 // initialLoading clears the "loading..." placeholder once the poller's first
 // tick lands. polling.start() does the initial fetch, so we don't double-fetch.
 async function refresh() {
-  try {
-    await polling.start()
-    if (polling.error.value) {
-      loadError.value = errorMessage(polling.error.value)
-    } else {
-      loadError.value = ''
-    }
-  } finally {
-    initialLoading.value = false
-  }
+  await polling.start()
+  initialLoading.value = false
 }
+
+// A failed refresh does not hide the reports already on screen.
+const loadError = computed(() =>
+  polling.error.value && !polling.data.value ? errorMessage(polling.error.value) : '',
+)
 
 function errorMessage(e: unknown): string {
   if (e instanceof ApiError) return e.message

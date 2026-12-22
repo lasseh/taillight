@@ -1,5 +1,6 @@
 import { ref, computed, type ComputedRef, type Ref } from 'vue'
 import { defineStore } from 'pinia'
+import { useRangeLoad } from '@/composables/useRangeLoad'
 import type { VolumeBucket, VolumeDataRecord, VolumeResponse } from '@/types/stats'
 
 /** Series key for the events of groups past the server's by_host cap. */
@@ -14,8 +15,7 @@ export interface VolumeStoreState {
   error: Ref<string | null>
   groups: ComputedRef<string[]>
   chartData: ComputedRef<VolumeDataRecord[]>
-  fetchVolume: () => Promise<void>
-  setPreset: (r: string, i: string) => void
+  setPreset: (r: string, i: string) => Promise<void>
 }
 
 export function createVolumeStore<K extends string>(
@@ -24,11 +24,12 @@ export function createVolumeStore<K extends string>(
   groupKey: K,
 ) {
   return defineStore(id, (): VolumeStoreState & Record<K, ComputedRef<string[]>> => {
-    const interval = ref('1m')
-    const range = ref('1h')
     const buckets = ref<VolumeBucket[]>([])
-    const loading = ref(false)
-    const error = ref<string | null>(null)
+    const { range, interval, loading, error, setPreset } = useRangeLoad(
+      fetchFn,
+      (res) => (buckets.value = res.data),
+      `failed to load ${groupKey} volume`,
+    )
 
     /** Unique group names across all buckets, sorted alphabetically, then
      * OTHER_GROUP when the server folded any groups past its cap. */
@@ -59,26 +60,6 @@ export function createVolumeStore<K extends string>(
       }),
     )
 
-    async function fetchVolume() {
-      loading.value = true
-      error.value = null
-      try {
-        const params = new URLSearchParams({ interval: interval.value, range: range.value })
-        const res = await fetchFn(params)
-        buckets.value = res.data
-      } catch (e) {
-        error.value = e instanceof Error ? e.message : `failed to load ${groupKey} volume`
-      } finally {
-        loading.value = false
-      }
-    }
-
-    function setPreset(r: string, i: string) {
-      range.value = r
-      interval.value = i
-      fetchVolume()
-    }
-
     // Return with aliased group key for backward compatibility.
     return {
       interval,
@@ -89,7 +70,6 @@ export function createVolumeStore<K extends string>(
       groups,
       [groupKey]: groups,
       chartData,
-      fetchVolume,
       setPreset,
     } as VolumeStoreState & Record<K, ComputedRef<string[]>>
   })

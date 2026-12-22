@@ -87,7 +87,7 @@ function singleTracker(key: string) {
         />
         <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
         <VisAxis type="y" :gridLine="true" :tickLine="false" />
-        <VisCrosshair :template="crosshairTemplate" />
+        <VisCrosshair :follow-touch-move="false" :template="crosshairTemplate" />
         <VisTooltip />
       </VisXYContainer>
     </div>
@@ -151,7 +151,7 @@ function singleTracker(key: string) {
             :tickLine="false"
           />
           <VisAxis type="y" :gridLine="true" :tickLine="false" />
-          <VisCrosshair :template="singleTracker(name)" />
+          <VisCrosshair :follow-touch-move="false" :template="singleTracker(name)" />
           <VisTooltip />
         </VisXYContainer>
       </div>

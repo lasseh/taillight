@@ -68,6 +68,14 @@ var (
 		Help:      "Pooled database query errors by SQL operation (excluding no-rows).",
 	}, []string{"operation"})
 
+	// EventFetchFailuresTotal counts notified rows that could not be loaded, so
+	// they were neither shown live nor checked against notification rules.
+	EventFetchFailuresTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "taillight",
+		Name:      "event_fetch_failures_total",
+		Help:      "Notified rows given up on after retries: not shown live and not checked against notification rules.",
+	}, []string{"channel"})
+
 	// ListenerGapFillEventsTotal counts events recovered by gap fill per channel.
 	ListenerGapFillEventsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "taillight",
@@ -88,14 +96,6 @@ var (
 		Namespace: "taillight",
 		Name:      "listener_payload_parse_errors_total",
 		Help:      "Total number of notification payloads that failed to parse.",
-	}, []string{"channel"})
-
-	// ListenerGapFillTruncatedTotal counts gap-fill passes that hit the row cap,
-	// meaning recovery was incomplete and events were likely lost.
-	ListenerGapFillTruncatedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "taillight",
-		Name:      "listener_gap_fill_truncated_total",
-		Help:      "Gap-fill passes that hit the row cap (recovery incomplete, events likely missing).",
 	}, []string{"channel"})
 
 	// Netlog metrics.

@@ -65,7 +65,7 @@ const tickFormat = (v: number) =>
           :tickLine="false"
         />
         <VisAxis type="y" :gridLine="true" :tickLine="false" />
-        <VisCrosshair :template="tracker" />
+        <VisCrosshair :follow-touch-move="false" :template="tracker" />
         <VisTooltip />
       </VisXYContainer>
     </div>

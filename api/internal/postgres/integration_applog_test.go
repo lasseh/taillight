@@ -3,6 +3,9 @@ package postgres
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +102,7 @@ func checkAppLogServiceStats(t *testing.T, store *Store, fx applogFixture) {
 }
 
 func checkAppLogTopTemplates(t *testing.T, store *Store, fx applogFixture) {
-	top, err := store.GetAppLogTopTemplates(context.Background(), fx.since, []string{"api"}, 5, 3)
+	top, err := store.GetAppLogTopTemplates(context.Background(), fx.since, time.Now(), []string{"api"}, 5, 3)
 	if err != nil {
 		t.Fatalf("GetAppLogTopTemplates: %v", err)
 	}
@@ -146,7 +149,7 @@ func checkAppLogNewTemplates(t *testing.T, store *Store, fx applogFixture) {
 
 func checkAppLogSamples(t *testing.T, store *Store, fx applogFixture) {
 	key := model.AppLogTemplateKey{Service: "api", Component: "", Pattern: "panic: nil deref", Level: "ERROR"}
-	samples, err := store.GetAppLogTemplateSamples(context.Background(), fx.since,
+	samples, err := store.GetAppLogTemplateSamples(context.Background(), fx.since, time.Now(),
 		[]model.AppLogTemplateKey{key, {Service: "nope", Pattern: "missing", Level: "ERROR"},
 			// Same pattern at a level it never logged at: no sample.
 			{Service: "api", Component: "", Pattern: "panic: nil deref", Level: "WARN"}}, 300)
@@ -217,9 +220,9 @@ func checkAppLogNoCTEScan(t *testing.T, pool *pgxpool.Pool, fx applogFixture) {
 			sql  string
 			args []any
 		}{
-			{"top", applogTopTemplatesQuery(), []any{fx.since, applogAnalysisLevels, []string{"api"}, 5, 3, appLevelWarn}},
-			{"new", applogNewTemplatesQuery(sc.scope), appendServicesArg([]any{fx.since, fx.baselineSince, applogAnalysisLevels, appLevelWarn}, sc.scope)},
-			{"dominant", applogDominantTemplatesQuery(sc.scope), appendServicesArg([]any{fx.since, []string{appLevelWarn}, int64(1), 0.3, 5}, sc.scope)},
+			{"top", applogTopTemplatesQuery(), []any{fx.since, applogAnalysisLevels, []string{"api"}, 5, 3, appLevelWarn, time.Now()}},
+			{"new", applogNewTemplatesQuery(sc.scope), appendAppLogScopeArgs([]any{fx.since, fx.baselineSince, applogAnalysisLevels, appLevelWarn}, sc.scope)},
+			{"dominant", applogDominantTemplatesQuery(sc.scope), appendAppLogScopeArgs([]any{fx.since, []string{appLevelWarn}, int64(1), 0.3, 5}, sc.scope)},
 		} {
 			plan := explainPlan(t, pool, ctx, q.sql, q.args)
 			if strings.Contains(plan, "CTE Scan") {
@@ -327,6 +330,39 @@ func TestIntegration_AppLogReportServicesScope(t *testing.T) {
 		e, ok := byName[svc]
 		if !ok || e.LastSeen == nil {
 			t.Errorf("service %q missing or without last_seen: %+v", svc, entries)
+		}
+	}
+}
+
+// TestIntegration_AppLogSearchMatchesTheStream runs each term through the
+// history query and the live stream's filter, which must agree.
+func TestIntegration_AppLogSearchMatchesTheStream(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "applog_events")
+	store := NewStore(pool)
+	ctx := context.Background()
+	insertAppLogEvent(t, pool, time.Now().Add(-time.Minute), "billing", "http", "app1", "ERROR", "Connection timeout after 100%", `{"request_id":"Abc-123","path":"/a_b"}`)
+	stored, _, err := store.ListAppLogs(ctx, model.AppLogFilter{}, nil, 10)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("stored = %d events, %v; want 1", len(stored), err)
+	}
+
+	for term, want := range map[string]bool{
+		"timeo": true, "CONNECTION TIME": true, "timeout connection": false,
+		"abc-1": true, `"request_id": "abc`: true, "100%": true, "a_b": true,
+		"10_%": false, "a%b": false, "billing": false,
+	} {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/?search="+url.QueryEscape(term), nil)
+		f, err := model.ParseAppLogFilter(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, _, err := store.ListAppLogs(ctx, f, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if history, live := len(events) == 1, f.Matches(stored[0]); history != want || live != want {
+			t.Errorf("search %q: history %v, live %v, want %v", term, history, live, want)
 		}
 	}
 }

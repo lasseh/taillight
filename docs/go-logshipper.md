@@ -108,6 +108,7 @@ logshipper.Config{
     BatchSize:   int             // Optional (default: 100)
     FlushPeriod: time.Duration   // Optional (default: 1s)
     BufferSize:  int             // Optional (default: 1024)
+    BlockWhenFull: bool          // Optional (default: false)
     Client:      *http.Client    // Optional (default: a client built by the package)
 }
 ```
@@ -123,7 +124,8 @@ logshipper.Config{
 | `MinLevel`    | `slog.Level`    | `slog.LevelInfo`     | no       | Minimum level to ship. Entries below this level are discarded by `Enabled()` before `Handle()` is called. The zero value is `slog.LevelInfo`, so Debug entries are filtered out unless you set `slog.LevelDebug` |
 | `BatchSize`   | `int`           | `100`                | no       | Flush when the batch reaches this many entries                               |
 | `FlushPeriod` | `time.Duration` | `1s`                 | no       | Flush at least this often. Whichever of `BatchSize` or `FlushPeriod` is reached first triggers a flush |
-| `BufferSize`  | `int`           | `1024`               | no       | Buffered channel capacity. Entries are silently dropped when the channel is full |
+| `BufferSize`  | `int`           | `1024`               | no       | Buffered channel capacity. Entries are dropped and counted (`Dropped()`) when the channel is full |
+| `BlockWhenFull` | `bool`        | `false`              | no       | Wait for room in a full channel instead of dropping, until the log call's context is done. For programs that ship other programs' logs; in a service, a slow endpoint would stall the code that logs |
 | `Client`      | `*http.Client`  | built-in             | no       | HTTP client used for POST requests. The built-in client requires TLS 1.2 or newer, bounds the TLS handshake and response-header waits, uses `SendTimeout` (default 30s) as its timeout, and does not follow redirects |
 
 ## Level mapping
@@ -661,7 +663,7 @@ server config, the `Authorization` header is optional.
 | `host`      | **yes**  | string | 256 chars  | Hostname or instance identifier                             |
 | `component` | no       | string | 128 chars  | Component or subsystem label                                |
 | `source`    | no       | string | 256 chars  | Source file and line (e.g., `main.go:42`)                   |
-| `attrs`     | no       | object | 64 KB      | Arbitrary JSON key-value pairs                              |
+| `attrs`     | no       | object | 64 KB      | Arbitrary JSON key-value pairs. Numbers take at most 16383 fraction digits and an exponent within ±400. Invalid UTF-8, NUL and unpaired surrogates are stored as U+FFFD |
 
 ### Batch limits
 
@@ -676,7 +678,7 @@ server config, the `Authorization` header is optional.
 {"accepted": 5}
 ```
 
-The `accepted` field contains the number of entries stored.
+The `accepted` field contains the number of entries stored. It is lower than the batch size when the database refused the content of an entry; the rest of the batch is stored.
 
 ### Error responses
 

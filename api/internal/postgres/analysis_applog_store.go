@@ -19,23 +19,32 @@ var applogAnalysisLevels = model.AppLogLevelsAtLeast(appLevelWarn)
 // timeline the way the syslog path splits on severity <= 3.
 var applogErrorLevels = model.AppLogLevelsAtLeast(appLevelError)
 
-// applogServiceFilter returns the predicate that narrows a query to the
-// scope's services, or "" when the scope covers every service. The caller
-// appends scope.Services to its args at position param (appendServicesArg).
-func applogServiceFilter(scope model.AnalysisScope, param int) string {
-	if scope.IsAllServices() {
-		return ""
+// applogScopeFilter returns the predicates that narrow a query to the scope's
+// services and end time, or "" when it has neither. timeCol is the source's
+// time column. The caller appends the matching args at position param
+// (appendAppLogScopeArgs).
+func applogScopeFilter(scope model.AnalysisScope, timeCol string, param int) string {
+	var filter string
+	if !scope.IsAllServices() {
+		filter = fmt.Sprintf(" AND service = ANY($%d)", param)
+		param++
 	}
-	return fmt.Sprintf(" AND service = ANY($%d)", param)
+	if !scope.Until.IsZero() {
+		filter += fmt.Sprintf(" AND %s < $%d", timeCol, param)
+	}
+	return filter
 }
 
-// appendServicesArg returns args extended with the scope's service list
-// when the scope is non-empty. Pairs with applogServiceFilter.
-func appendServicesArg(args []any, scope model.AnalysisScope) []any {
-	if scope.IsAllServices() {
-		return args
+// appendAppLogScopeArgs returns args extended with the values
+// applogScopeFilter embedded placeholders for, in the same order.
+func appendAppLogScopeArgs(args []any, scope model.AnalysisScope) []any {
+	if !scope.IsAllServices() {
+		args = append(args, scope.Services)
 	}
-	return append(args, scope.Services)
+	if !scope.Until.IsZero() {
+		args = append(args, scope.Until)
+	}
+	return args
 }
 
 // addAppLogLevelCount folds one (level, count) row into c.
@@ -54,7 +63,7 @@ func addAppLogLevelCount(c *model.AppLogLevelCounts, level string, n int64) {
 // GetAppLogServiceStats returns per-service counts for the window and for
 // the baseline before it, read from applog_summary_hourly at every level.
 // The aggregate cannot split an hour, so callers pass edges on the hour;
-// the analyzer floors the whole applog window (see gatherAppLog) so these
+// the analyzer rounds the whole applog window (see gatherAppLog) so these
 // counts and the raw-row queries cover the same rows.
 func (s *Store) GetAppLogServiceStats(ctx context.Context, scope model.AnalysisScope, since, baselineSince time.Time) ([]model.AppLogServiceStats, error) {
 	query := `
@@ -62,11 +71,11 @@ func (s *Store) GetAppLogServiceStats(ctx context.Context, scope model.AnalysisS
 		       COALESCE(SUM(cnt) FILTER (WHERE bucket >= $1), 0) AS cur,
 		       COALESCE(SUM(cnt) FILTER (WHERE bucket < $1), 0) AS base
 		FROM applog_summary_hourly
-		WHERE bucket >= $2` + applogServiceFilter(scope, 3) + `
+		WHERE bucket >= $2` + applogScopeFilter(scope, "bucket", 3) + `
 		GROUP BY service, level
 		ORDER BY service, level`
 
-	rows, err := s.pool.Query(ctx, query, appendServicesArg([]any{since, baselineSince}, scope)...)
+	rows, err := s.pool.Query(ctx, query, appendAppLogScopeArgs([]any{since, baselineSince}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("applog service stats query: %w", err)
 	}
@@ -104,16 +113,17 @@ func (s *Store) GetAppLogVolumeTimeline(ctx context.Context, scope model.Analysi
 		return nil, nil
 	}
 	interval := fmt.Sprintf("%d minutes", bucketMinutes)
+	scope.Until = time.Time{} // until is a parameter here
 	query := `
 		SELECT time_bucket($1::interval, bucket) AS b,
 		       SUM(cnt) AS total,
 		       COALESCE(SUM(cnt) FILTER (WHERE level = ANY($4)), 0) AS err_cnt
 		FROM applog_summary_hourly
-		WHERE bucket >= $2 AND bucket < $3` + applogServiceFilter(scope, 5) + `
+		WHERE bucket >= $2 AND bucket < $3` + applogScopeFilter(scope, "bucket", 5) + `
 		GROUP BY b
 		ORDER BY b`
 
-	rows, err := s.pool.Query(ctx, query, appendServicesArg([]any{interval, since, until, applogErrorLevels}, scope)...)
+	rows, err := s.pool.Query(ctx, query, appendAppLogScopeArgs([]any{interval, since, until, applogErrorLevels}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("applog volume timeline query: %w", err)
 	}
@@ -132,7 +142,7 @@ func (s *Store) GetAppLogVolumeTimeline(ctx context.Context, scope model.Analysi
 // applogTopTemplatesQuery ranks warn-and-above templates per service in two
 // lists, ERROR/FATAL and WARN, each by count. Params: $1 since, $2 levels,
 // $3 services, $4 error-list limit, $5 warn-list limit, $6 the WARN level
-// name. The services list is the scope here, so no separate filter applies.
+// name, $7 until. The services list is the scope here, so no separate filter applies.
 //
 // The window function runs over the grouped rows, so one scan produces the
 // counts and the per-service rank together. No CTE: a derived table keeps
@@ -148,7 +158,7 @@ func applogTopTemplatesQuery() string {
 			       max(received_at) AS last_seen,
 			       ROW_NUMBER() OVER (PARTITION BY service, level = $6 ORDER BY count(*) DESC, msg_pattern) AS rn
 			FROM applog_events
-			WHERE received_at >= $1 AND level = ANY($2) AND service = ANY($3) AND msg_pattern <> ''
+			WHERE received_at >= $1 AND received_at < $7 AND level = ANY($2) AND service = ANY($3) AND msg_pattern <> ''
 			GROUP BY service, component, msg_pattern, level
 		) t
 		WHERE (level = $6 AND rn <= $5) OR (level <> $6 AND rn <= $4)
@@ -160,12 +170,12 @@ func applogTopTemplatesQuery() string {
 // warnLimit WARN templates per service, ordered by service, then errors
 // before warnings, then count. Rows carry no samples; see
 // GetAppLogTemplateSamples.
-func (s *Store) GetAppLogTopTemplates(ctx context.Context, since time.Time, services []string, errorLimit, warnLimit int) ([]model.AppLogTemplate, error) {
+func (s *Store) GetAppLogTopTemplates(ctx context.Context, since, until time.Time, services []string, errorLimit, warnLimit int) ([]model.AppLogTemplate, error) {
 	if len(services) == 0 || (errorLimit <= 0 && warnLimit <= 0) {
 		return nil, nil
 	}
 	rows, err := s.pool.Query(ctx, applogTopTemplatesQuery(),
-		since, applogAnalysisLevels, services, errorLimit, warnLimit, appLevelWarn)
+		since, applogAnalysisLevels, services, errorLimit, warnLimit, appLevelWarn, until)
 	if err != nil {
 		return nil, fmt.Errorf("applog top templates query: %w", err)
 	}
@@ -201,7 +211,7 @@ const applogNewTemplatesHardCap = 2000
 // list. Plain column keys let the planner hash the join; the syslog path
 // needed EXCEPT because its key is a computed expression.
 func applogNewTemplatesQuery(scope model.AnalysisScope) string {
-	filter := applogServiceFilter(scope, 5)
+	filter := applogScopeFilter(scope, "received_at", 5)
 	return fmt.Sprintf(`
 		SELECT c.service, c.component, c.msg_pattern, c.level, c.cnt, c.hosts, c.first_seen, c.last_seen
 		FROM (
@@ -231,7 +241,7 @@ func applogNewTemplatesQuery(scope model.AnalysisScope) string {
 // the same level floor, so a template that only logged at INFO before counts
 // as new when it first appears at WARN.
 func (s *Store) GetAppLogNewTemplates(ctx context.Context, scope model.AnalysisScope, since, baselineSince time.Time) ([]model.AppLogTemplate, error) {
-	args := appendServicesArg([]any{since, baselineSince, applogAnalysisLevels, appLevelWarn}, scope)
+	args := appendAppLogScopeArgs([]any{since, baselineSince, applogAnalysisLevels, appLevelWarn}, scope)
 	rows, err := s.pool.Query(ctx, applogNewTemplatesQuery(scope), args...)
 	if err != nil {
 		return nil, fmt.Errorf("applog new templates query: %w", err)
@@ -246,7 +256,7 @@ func (s *Store) GetAppLogNewTemplates(ctx context.Context, scope model.AnalysisS
 // GetAppLogTemplateSamples returns the most recent row for each template
 // key, at the key's own level, with msg cut to msgChars and attrs as raw
 // JSON text. Keys with no rows in the window are absent from the map.
-func (s *Store) GetAppLogTemplateSamples(ctx context.Context, since time.Time, keys []model.AppLogTemplateKey, msgChars int) (map[model.AppLogTemplateKey]model.AppLogSample, error) {
+func (s *Store) GetAppLogTemplateSamples(ctx context.Context, since, until time.Time, keys []model.AppLogTemplateKey, msgChars int) (map[model.AppLogTemplateKey]model.AppLogSample, error) {
 	out := make(map[model.AppLogTemplateKey]model.AppLogSample, len(keys))
 	if len(keys) == 0 {
 		return out, nil
@@ -270,10 +280,10 @@ func (s *Store) GetAppLogTemplateSamples(ctx context.Context, since time.Time, k
 		FROM applog_events e
 		JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS k(service, component, pattern, level)
 		  ON k.service = e.service AND k.component = e.component AND k.pattern = e.msg_pattern AND k.level = e.level
-		WHERE e.received_at >= $1 AND e.level = ANY($7)
+		WHERE e.received_at >= $1 AND e.received_at < $8 AND e.level = ANY($7)
 		ORDER BY e.service, e.component, e.msg_pattern, e.level, e.received_at DESC`
 
-	rows, err := s.pool.Query(ctx, query, since, services, components, patterns, levels, msgChars, applogAnalysisLevels)
+	rows, err := s.pool.Query(ctx, query, since, services, components, patterns, levels, msgChars, applogAnalysisLevels, until)
 	if err != nil {
 		return nil, fmt.Errorf("applog template samples query: %w", err)
 	}
@@ -312,7 +322,7 @@ func applogDominantTemplatesQuery(scope model.AnalysisScope) string {
 			       SUM(count(*)) OVER (PARTITION BY service) AS svc_total,
 			       ROW_NUMBER() OVER (PARTITION BY service ORDER BY count(*) DESC, msg_pattern) AS rn
 			FROM applog_events
-			WHERE received_at >= $1 AND level = ANY($2) AND msg_pattern <> ''` + applogServiceFilter(scope, 6) + `
+			WHERE received_at >= $1 AND level = ANY($2) AND msg_pattern <> ''` + applogScopeFilter(scope, "received_at", 6) + `
 			GROUP BY service, component, msg_pattern
 		) t
 		WHERE rn = 1 AND svc_total >= $3 AND cnt >= $4::float8 * svc_total
@@ -333,9 +343,9 @@ func (s *Store) GetAppLogHygiene(ctx context.Context, scope model.AnalysisScope,
 		       count(*) FILTER (WHERE component = ''),
 		       count(*) FILTER (WHERE attrs IS NOT NULL AND octet_length(attrs::text) > $3)
 		FROM applog_events
-		WHERE received_at >= $1 AND level = ANY($2)` + applogServiceFilter(scope, 4)
+		WHERE received_at >= $1 AND level = ANY($2)` + applogScopeFilter(scope, "received_at", 4)
 	if err := s.pool.QueryRow(ctx, countsQuery,
-		appendServicesArg([]any{since, applogAnalysisLevels, model.AttrsPreviewLimit}, scope)...,
+		appendAppLogScopeArgs([]any{since, applogAnalysisLevels, model.AttrsPreviewLimit}, scope)...,
 	).Scan(&h.WarnPlusRows, &h.EmptyComponent, &h.OversizeAttrs); err != nil {
 		return h, fmt.Errorf("applog hygiene counts query: %w", err)
 	}
@@ -343,7 +353,7 @@ func (s *Store) GetAppLogHygiene(ctx context.Context, scope model.AnalysisScope,
 	if dominantLimit <= 0 {
 		return h, nil
 	}
-	args := appendServicesArg([]any{since, []string{appLevelWarn}, dominantMinEvents, dominantShare, dominantLimit}, scope)
+	args := appendAppLogScopeArgs([]any{since, []string{appLevelWarn}, dominantMinEvents, dominantShare, dominantLimit}, scope)
 	rows, err := s.pool.Query(ctx, applogDominantTemplatesQuery(scope), args...)
 	if err != nil {
 		return h, fmt.Errorf("applog dominant templates query: %w", err)
@@ -361,26 +371,22 @@ func (s *Store) GetAppLogHygiene(ctx context.Context, scope model.AnalysisScope,
 
 // ListAnalysisServiceEntries returns service + last_seen rows for the
 // create-report service picker, the applog counterpart of
-// ListAnalysisHostEntries. Services come from the meta cache (every service
-// that has logged within the feed's retention), at most metaLimit of them,
-// narrowed by search as metaSearch describes; last_seen is the newest hourly
-// bucket in the aggregate and is nil for a service with no aggregated
-// activity.
+// ListAnalysisHostEntries. metaPick selects the services from the meta cache
+// (every service that has logged within the feed's retention); last_seen is
+// the newest hourly bucket in the aggregate and is nil for a service with no
+// aggregated activity.
 func (s *Store) ListAnalysisServiceEntries(ctx context.Context, search string) ([]model.AnalysisServiceEntry, error) {
-	where, order, args := metaSearch("mc.value", search, nil)
-	args = append(args, metaLimit)
-	//nolint:gosec // where and order hold only placeholders.
+	from, order, args := metaPick("applog_meta_cache", "service", search)
+	//nolint:gosec // from and order hold only placeholders.
 	query := fmt.Sprintf(`
 		SELECT mc.value AS service, ls.last_seen
-		FROM applog_meta_cache mc
+		FROM %s
 		LEFT JOIN (
 			SELECT service, MAX(bucket) AS last_seen
 			FROM applog_summary_hourly
 			GROUP BY service
 		) ls ON ls.service = mc.value
-		WHERE mc.column_name = 'service'%s
-		ORDER BY %s
-		LIMIT $%d`, where, order, len(args))
+		ORDER BY %s`, from, order)
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {

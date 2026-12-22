@@ -161,8 +161,9 @@ async function onSearchKeydown(e: KeyboardEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') {
+  if (e.key === 'Escape' && open.value) {
     open.value = false
+    e.stopPropagation() // Escape on the feed itself jumps to live
   }
 }
 </script>

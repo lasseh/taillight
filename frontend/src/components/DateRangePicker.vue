@@ -59,17 +59,16 @@ function buildIso(date: string, hour: string, minute: string): string {
   return new Date(`${date}T${hour}:${minute}:00`).toISOString()
 }
 
-function todayStr(): string {
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+// A time picked without a date means today. A side left untouched stays open.
+function sideIso(date: string, hour: string, minute: string): string {
+  const untouched = !date && hour === '00' && minute === '00'
+  return untouched ? '' : buildIso(date || parseParts(new Date().toISOString()).date, hour, minute)
 }
 
 function apply() {
-  const today = todayStr()
-  let fromIso = buildIso(draftFromDate.value || today, draftFromHour.value, draftFromMinute.value)
-  let toIso = buildIso(draftToDate.value || today, draftToHour.value, draftToMinute.value)
-  if (fromIso > toIso) [fromIso, toIso] = [toIso, fromIso]
+  let fromIso = sideIso(draftFromDate.value, draftFromHour.value, draftFromMinute.value)
+  let toIso = sideIso(draftToDate.value, draftToHour.value, draftToMinute.value)
+  if (fromIso && toIso && fromIso > toIso) [fromIso, toIso] = [toIso, fromIso]
   emit('update:from', fromIso)
   emit('update:to', toIso)
   open.value = false
@@ -97,7 +96,10 @@ function formatRange(from: string, to: string): string {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') open.value = false
+  if (e.key === 'Escape' && open.value) {
+    open.value = false
+    e.stopPropagation() // Escape on the feed itself jumps to live
+  }
 }
 </script>
 

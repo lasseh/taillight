@@ -3,6 +3,7 @@ package broker
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -10,8 +11,8 @@ import (
 )
 
 const (
-	// subscriptionBufferSize is the channel buffer size for each SSE client subscription.
-	// A larger buffer allows clients to briefly fall behind without dropping events.
+	// subscriptionBufferSize is the channel buffer size for each SSE client
+	// subscription. A subscriber this many events behind is evicted.
 	subscriptionBufferSize = 512
 
 	// subscriptionByteBudget caps the marshalled bytes queued for one
@@ -37,6 +38,9 @@ var ErrTooManySubscribers = fmt.Errorf("too many SSE subscribers (max %d)", maxS
 // ErrTooManyClientSubscribers is returned when a single client key has reached
 // its per-client connection limit.
 var ErrTooManyClientSubscribers = fmt.Errorf("too many SSE subscribers for client (max %d)", maxSubscribersPerClient)
+
+// ErrClosed is returned by Subscribe after Shutdown.
+var ErrClosed = errors.New("broker is shut down")
 
 // Message carries a pre-marshaled event with its ID for SSE id: field support.
 type Message struct {
@@ -86,6 +90,7 @@ type Broker[E any, F interface{ Matches(E) bool }] struct {
 	mu          sync.RWMutex
 	subscribers map[*Subscription[F]]struct{}
 	byClient    map[string]int // per-client-key connection counts
+	closed      bool
 	logger      *slog.Logger
 	getID       func(E) int64
 	label       string
@@ -117,8 +122,9 @@ func New[E any, F interface{ Matches(E) bool }](
 // Subscribe registers a new client with the given filter and returns its
 // subscription. clientKey identifies the originating client (typically the
 // source IP); an empty key disables the per-client cap (used in tests).
-// Returns ErrTooManySubscribers if the broker has reached its global limit, or
-// ErrTooManyClientSubscribers if the client key has reached its per-client limit.
+// Returns ErrTooManySubscribers if the broker has reached its global limit,
+// ErrTooManyClientSubscribers if the client key has reached its per-client
+// limit, or ErrClosed after Shutdown.
 func (b *Broker[E, F]) Subscribe(filter F, clientKey string) (*Subscription[F], error) {
 	sub := &Subscription[F]{
 		ch:        make(chan Message, subscriptionBufferSize),
@@ -126,6 +132,10 @@ func (b *Broker[E, F]) Subscribe(filter F, clientKey string) (*Subscription[F], 
 		clientKey: clientKey,
 	}
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil, ErrClosed
+	}
 	if len(b.subscribers) >= maxSubscribers {
 		b.mu.Unlock()
 		return nil, ErrTooManySubscribers
@@ -148,10 +158,16 @@ func (b *Broker[E, F]) Subscribe(filter F, clientKey string) (*Subscription[F], 
 // channel. Safe to call after Shutdown — if the subscription was already
 // removed, this is a no-op.
 func (b *Broker[E, F]) Unsubscribe(sub *Subscription[F]) {
+	b.remove(sub)
+}
+
+// remove does the work of Unsubscribe and reports whether sub was still
+// subscribed.
+func (b *Broker[E, F]) remove(sub *Subscription[F]) bool {
 	b.mu.Lock()
 	if _, ok := b.subscribers[sub]; !ok {
 		b.mu.Unlock()
-		return
+		return false
 	}
 	delete(b.subscribers, sub)
 	close(sub.ch)
@@ -164,6 +180,7 @@ func (b *Broker[E, F]) Unsubscribe(sub *Subscription[F]) {
 	b.mu.Unlock()
 	b.metrics.OnUnsubscribe()
 	b.logger.Debug(b.label+" client unsubscribed", "total", b.Len())
+	return true
 }
 
 // decClientLocked decrements the per-client connection count, removing the key
@@ -186,10 +203,13 @@ func (b *Broker[E, F]) Len() int {
 	return len(b.subscribers)
 }
 
-// Shutdown closes all subscriber channels, causing SSE handlers to return.
+// Shutdown closes all subscriber channels, causing SSE handlers to return, and
+// refuses new subscribers: a client that reconnects while the server is
+// stopping would otherwise hold the shutdown open.
 func (b *Broker[E, F]) Shutdown() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.closed = true
 	for sub := range b.subscribers {
 		close(sub.ch)
 		delete(b.subscribers, sub)
@@ -199,8 +219,10 @@ func (b *Broker[E, F]) Shutdown() {
 }
 
 // Broadcast sends an event to all subscribers whose filter matches. A
-// subscriber whose queue is full loses the event. One whose queued bytes would
-// pass the byte budget is evicted, which ends its stream.
+// subscriber whose queue is full, or whose queued bytes would pass the byte
+// budget, is evicted. That ends its stream, so the client reconnects with the
+// last ID it received and fetches what it missed instead of losing the event
+// unnoticed.
 func (b *Broker[E, F]) Broadcast(event E) {
 	data, err := json.Marshal(event)
 	if err != nil {
@@ -220,26 +242,26 @@ func (b *Broker[E, F]) Broadcast(event E) {
 		}
 		// Reserve the bytes before sending, so concurrent broadcasts cannot
 		// pass the budget together.
-		if sub.queued.Add(size) > b.byteBudget {
-			sub.queued.Add(-size)
-			b.metrics.OnDrop()
-			evict = append(evict, sub)
-			continue
+		if sub.queued.Add(size) <= b.byteBudget {
+			select {
+			case sub.ch <- msg:
+				continue
+			default:
+			}
 		}
-		select {
-		case sub.ch <- msg:
-		default:
-			sub.queued.Add(-size)
-			b.metrics.OnDrop()
-			b.logger.Warn("dropped "+b.label+" event for slow client", "event_id", msg.ID)
-		}
+		sub.queued.Add(-size)
+		b.metrics.OnDrop()
+		evict = append(evict, sub)
 	}
 	b.mu.RUnlock()
 
-	// Unsubscribe takes the write lock, so evict after releasing the read lock.
+	// remove takes the write lock, so evict after releasing the read lock.
+	// Concurrent broadcasts can pick the same subscriber; one of them logs it.
 	for _, sub := range evict {
-		b.logger.Warn("evicted "+b.label+" client over its queued byte budget",
-			"event_id", msg.ID, "client", sub.clientKey, "queued_bytes", sub.queued.Load())
-		b.Unsubscribe(sub)
+		events, bytes := len(sub.ch), sub.queued.Load()
+		if b.remove(sub) {
+			b.logger.Warn("evicted "+b.label+" client that fell behind",
+				"event_id", msg.ID, "client", sub.clientKey, "queued_events", events, "queued_bytes", bytes)
+		}
 	}
 }

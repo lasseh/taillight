@@ -2,9 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/lasseh/taillight/internal/model"
@@ -28,9 +30,17 @@ type SummaryStore interface {
 	GetTopIssues(ctx context.Context, since time.Time, kinds []string, severityMax *int, hostname string, topN int) ([]notification.TopIssue, error)
 }
 
-// SummarySender sends assembled summary reports to channels.
+// manualSendTimeout bounds a "send now", retries included, so its result is
+// known before the 30s request timeout.
+const manualSendTimeout = 20 * time.Second
+
+// ErrNotDelivered means a "send now" did not reach every channel.
+var ErrNotDelivered = errors.New("summary not delivered to every channel")
+
+// SummarySender sends assembled summary reports to channels. The error names
+// the channels the report did not reach.
 type SummarySender interface {
-	SendSummary(ctx context.Context, report notification.SummaryReport, channelIDs []int64)
+	SendSummary(ctx context.Context, report notification.SummaryReport, channelIDs []int64) error
 }
 
 // SummaryScheduler checks for due summary schedules and dispatches reports.
@@ -39,6 +49,7 @@ type SummaryScheduler struct {
 	sender SummarySender
 	logger *slog.Logger
 	now    func() time.Time // injectable clock for tests
+	sends  sync.WaitGroup   // scheduled sends in progress
 }
 
 // NewSummaryScheduler creates a new SummaryScheduler.
@@ -62,6 +73,7 @@ func (s *SummaryScheduler) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			s.sends.Wait()
 			s.logger.Info("summary scheduler stopped")
 			return
 		case <-ticker.C:
@@ -84,54 +96,39 @@ func (s *SummaryScheduler) tick(ctx context.Context) {
 		if !s.isDue(sched) {
 			continue
 		}
-		s.runSchedule(ctx, sched)
+		// Stamp the run before it starts, or the next tick inside the firing
+		// window would start it again.
+		if err := s.store.UpdateSummaryScheduleLastRun(ctx, sched.ID, s.now().UTC()); err != nil {
+			s.logger.Error("failed to update last_run_at, will retry within firing window",
+				"schedule", sched.Name, "err", err)
+			continue
+		}
+		report := s.buildReport(ctx, sched)
+		// A send retries for minutes when a channel is down, so it must not
+		// hold up the other schedules.
+		s.sends.Go(func() {
+			if err := s.sender.SendSummary(ctx, report, sched.ChannelIDs); err != nil {
+				s.logger.Error("summary not delivered", "schedule", sched.Name, "err", err)
+				return
+			}
+			s.logger.Info("summary schedule completed", "schedule", sched.Name)
+		})
 	}
 }
 
-// isDue checks if a schedule should fire now.
+// isDue checks whether a schedule should fire on this tick (see due).
 func (s *SummaryScheduler) isDue(sched notification.SummarySchedule) bool {
-	loc, err := time.LoadLocation(sched.Timezone)
+	now := s.now()
+	at, err := lastTimeOfDay(now, sched.Timezone, sched.TimeOfDay)
 	if err != nil {
-		s.logger.Error("invalid timezone", "schedule", sched.Name, "timezone", sched.Timezone, "err", err)
+		s.logger.Error("invalid schedule", "schedule", sched.Name, "err", err)
 		return false
 	}
-
-	now := s.now().In(loc)
-	hour, minute, err := model.ParseTimeOfDay(sched.TimeOfDay)
-	if err != nil {
-		s.logger.Error("invalid time_of_day", "schedule", sched.Name, "time_of_day", sched.TimeOfDay, "err", err)
-		return false
-	}
-
-	// Check hour and minute match (within the 60s tick window).
-	if now.Hour() != hour || now.Minute() != minute {
-		return false
-	}
-
-	// Check frequency-specific conditions.
-	switch sched.Frequency {
-	case freqWeekly:
-		if sched.DayOfWeek == nil || int(now.Weekday()) != *sched.DayOfWeek {
-			return false
-		}
-	case freqMonthly:
-		if sched.DayOfMonth == nil || now.Day() != *sched.DayOfMonth {
-			return false
-		}
-	}
-
-	// Prevent double-fire: last_run_at must be at least half the period ago.
-	if sched.LastRunAt != nil {
-		minInterval := model.SchedulePeriod(sched.Frequency) / 2
-		if now.Sub(*sched.LastRunAt) < minInterval {
-			return false
-		}
-	}
-
-	return true
+	return due(now, at, sched.Frequency, sched.DayOfWeek, sched.DayOfMonth, sched.LastRunAt)
 }
 
-func (s *SummaryScheduler) runSchedule(ctx context.Context, sched notification.SummarySchedule) {
+// buildReport gathers the data for one run of sched, for the period up to now.
+func (s *SummaryScheduler) buildReport(ctx context.Context, sched notification.SummarySchedule) notification.SummaryReport {
 	period := model.SchedulePeriod(sched.Frequency)
 	now := s.now().UTC()
 	since := now.Add(-period)
@@ -189,16 +186,7 @@ func (s *SummaryScheduler) runSchedule(ctx context.Context, sched notification.S
 	if report.TopIssues == nil {
 		report.TopIssues = []notification.TopIssue{}
 	}
-
-	// Dispatch to channels.
-	s.sender.SendSummary(ctx, report, sched.ChannelIDs)
-
-	// Update last_run_at.
-	if err := s.store.UpdateSummaryScheduleLastRun(ctx, sched.ID, now); err != nil {
-		s.logger.Error("failed to update last_run_at", "schedule", sched.Name, "err", err)
-	}
-
-	s.logger.Info("summary schedule completed", "schedule", sched.Name)
+	return report
 }
 
 func periodLabel(frequency string) string {
@@ -212,8 +200,13 @@ func periodLabel(frequency string) string {
 	}
 }
 
-// TriggerSchedule runs a specific schedule immediately (for the "send now" feature).
+// TriggerSchedule runs a specific schedule immediately (for the "send now"
+// feature). It leaves last_run_at alone, so it does not cancel the next
+// scheduled run, and returns ErrNotDelivered when a channel was not reached.
 func (s *SummaryScheduler) TriggerSchedule(ctx context.Context, id int64) error {
+	ctx, cancel := context.WithTimeout(ctx, manualSendTimeout)
+	defer cancel()
+
 	schedules, err := s.store.ListSummarySchedules(ctx)
 	if err != nil {
 		return fmt.Errorf("list schedules: %w", err)
@@ -226,6 +219,9 @@ func (s *SummaryScheduler) TriggerSchedule(ctx context.Context, id int64) error 
 		return fmt.Errorf("schedule %d not found", id)
 	}
 
-	s.runSchedule(ctx, schedules[idx])
+	report := s.buildReport(ctx, schedules[idx])
+	if err := s.sender.SendSummary(ctx, report, schedules[idx].ChannelIDs); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotDelivered, err)
+	}
 	return nil
 }

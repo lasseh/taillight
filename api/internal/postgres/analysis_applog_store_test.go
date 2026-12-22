@@ -3,6 +3,7 @@ package postgres
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lasseh/taillight/internal/model"
 )
@@ -72,19 +73,26 @@ func TestAppLogNewTemplatesQueryScopesBothSides(t *testing.T) {
 	}
 }
 
-func TestApplogServiceFilterArgs(t *testing.T) {
-	scoped := model.AnalysisScope{Feed: "applog", Services: []string{"api"}}
-	if got := applogServiceFilter(scoped, 4); got != " AND service = ANY($4)" {
-		t.Errorf("applogServiceFilter(scoped) = %q", got)
-	}
-	if got := applogServiceFilter(model.AnalysisScope{Feed: "applog"}, 4); got != "" {
-		t.Errorf("applogServiceFilter(unscoped) = %q, want empty", got)
-	}
-	args := appendServicesArg([]any{1, 2}, scoped)
-	if len(args) != 3 {
-		t.Errorf("appendServicesArg(scoped) len = %d, want 3", len(args))
-	}
-	if args := appendServicesArg([]any{1, 2}, model.AnalysisScope{}); len(args) != 2 {
-		t.Errorf("appendServicesArg(unscoped) len = %d, want 2", len(args))
+func TestApplogScopeFilterArgs(t *testing.T) {
+	services, until := []string{"api"}, time.Now()
+	for _, tc := range []struct {
+		name  string
+		scope model.AnalysisScope
+		want  string
+		args  int
+	}{
+		{"unscoped", model.AnalysisScope{}, "", 0},
+		{"services", model.AnalysisScope{Services: services}, " AND service = ANY($4)", 1},
+		{"until", model.AnalysisScope{Until: until}, " AND bucket < $4", 1},
+		{"both", model.AnalysisScope{Services: services, Until: until}, " AND service = ANY($4) AND bucket < $5", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := applogScopeFilter(tc.scope, "bucket", 4); got != tc.want {
+				t.Errorf("applogScopeFilter() = %q, want %q", got, tc.want)
+			}
+			if got := len(appendAppLogScopeArgs(nil, tc.scope)); got != tc.args {
+				t.Errorf("appendAppLogScopeArgs() adds %d args, want %d", got, tc.args)
+			}
+		})
 	}
 }

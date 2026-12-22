@@ -62,9 +62,9 @@ func TestListSearchRequiresFrom(t *testing.T) {
 }
 
 func TestSearchBackfillFrom(t *testing.T) {
-	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	to := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	now := time.Now()
+	from := now.Add(-48 * time.Hour) // inside maxSearchSpan of now, which bounds a search without to
+	to := now.Add(-12 * time.Hour)
 
 	tests := []struct {
 		name   string

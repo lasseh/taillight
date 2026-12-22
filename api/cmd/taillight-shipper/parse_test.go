@@ -86,9 +86,19 @@ func TestExtractTime(t *testing.T) {
 			wantNow: true,
 		},
 		{
-			name:    "non-string value",
-			m:       map[string]any{"time": 12345},
+			name:    "number too small for a time",
+			m:       map[string]any{"time": 12345.0},
 			wantNow: true,
+		},
+		{
+			name:     "epoch milliseconds",
+			m:        map[string]any{"time": 1705314600123.0},
+			wantTime: time.Date(2024, 1, 15, 10, 30, 0, 123e6, time.UTC),
+		},
+		{
+			name:     "epoch seconds",
+			m:        map[string]any{"time": 1705314600.0},
+			wantTime: time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC),
 		},
 		{
 			name:    "bad format",
@@ -111,6 +121,17 @@ func TestExtractTime(t *testing.T) {
 				t.Errorf("got %v, want %v", got, tt.wantTime)
 			}
 		})
+	}
+}
+
+// TestJSONRecordKeepsWhatItCannotRead checks a time, level or message in an
+// unknown form still reaches the server, as an attribute.
+func TestJSONRecordKeepsWhatItCannotRead(t *testing.T) {
+	r := parseLine(`{"time":"yesterday","level":"LOUD","message":{"code":5}}`)
+	got := map[string]bool{}
+	r.Attrs(func(a slog.Attr) bool { got[a.Key] = true; return true })
+	if !got["time"] || !got["level"] || !got["message"] {
+		t.Errorf("attrs = %v, want time, level and message kept", got)
 	}
 }
 
@@ -143,7 +164,14 @@ func TestExtractLevel(t *testing.T) {
 		{name: "PANIC", m: map[string]any{"level": "PANIC"}, want: logshipper.LevelFatal},
 		{name: "unknown defaults to INFO", m: map[string]any{"level": "VERBOSE"}, want: slog.LevelInfo},
 		{name: "missing defaults to INFO", m: map[string]any{}, want: slog.LevelInfo},
-		{name: "non-string defaults to INFO", m: map[string]any{"level": 42}, want: slog.LevelInfo},
+		{name: "crit", m: map[string]any{"level": "crit"}, want: logshipper.LevelFatal},
+		{name: "err", m: map[string]any{"level": "err"}, want: slog.LevelError},
+		{name: "pino debug", m: map[string]any{"level": 20.0}, want: slog.LevelDebug},
+		{name: "pino warn", m: map[string]any{"level": 40.0}, want: slog.LevelWarn},
+		{name: "pino error", m: map[string]any{"level": 50.0}, want: slog.LevelError},
+		{name: "pino fatal", m: map[string]any{"level": 60.0}, want: logshipper.LevelFatal},
+		{name: "syslog-style number defaults to INFO", m: map[string]any{"level": 3.0}, want: slog.LevelInfo},
+		{name: "object defaults to INFO", m: map[string]any{"level": map[string]any{"n": 1}}, want: slog.LevelInfo},
 	}
 
 	for _, tt := range tests {

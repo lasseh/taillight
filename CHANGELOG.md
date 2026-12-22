@@ -20,6 +20,8 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Added
 
+- Feeds: filters set by a link, such as one severity from a dashboard card, show as a chip in the filter bar and can be removed there
+- Go shipper library: `Config.BlockWhenFull` makes a log call wait for room in the buffer instead of dropping the entry
 #### Login mark
 - The login page shows Taillight's mark, `//T//`, over the sign-in card as square cells in the `[Taillight]` heading's gradient (emergency to alert, read from the theme), with cars of light driving between the slashes' ends and the T. It shows in the "Cannot connect to server" state too, shrinks to the column on a phone, and stands still under `prefers-reduced-motion: reduce`
 - The sign-in card no longer shows the "Sign in to your account" line under `[Taillight]`
@@ -144,7 +146,6 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 #### Observability & operations
 - Per-operation database query metrics (`taillight_db_query_duration_seconds`, `taillight_db_query_errors_total`) via a pgx `QueryTracer`
 - Per-channel circuit-breaker state gauge (`taillight_notification_breaker_state`) and transition counter, so operators can alert on a channel's breaker opening
-- Truncation signal (warn log + `taillight_listener_gap_fill_truncated_total`) when a listener gap-fill pass hits its row cap and recovery is incomplete
 - Server-wide HTTP `ReadTimeout` to bound slow-drip request bodies; panic-induced 500s are now recorded in request metrics
 - Standalone `idx_applog_id` index backing SSE Last-Event-ID backfill and single-event lookups, built per-chunk to avoid blocking ingest
 - Gated database integration test harness (`make test-integration`, ephemeral TimescaleDB) plus a CI job, covering keyset pagination, batch-insert ordering, and the API-key/user join
@@ -155,6 +156,10 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Changed
 
+- Home dashboard: asks the database for much less. Heatmaps refresh every 5 minutes instead of every 30 seconds, and three queries whose results were never shown are gone
+- App log search matches parts of words in the message and the attrs, everywhere. History matched whole words while the live feed matched parts of words in the message only, so a hit could vanish on reload. A service or host name is no longer found by the search; use their filters. Migration 000031 drops the unused search index
+- **Upgrade note:** a number or duration in the config that does not parse now stops startup with an error naming the key. `netlog_days: 180d`, `0` or an empty value used to load as 1 day, which startup then applied as the delete policy, and `send_timeout: 10` meant 10 nanoseconds. Durations need a unit (`10s`), and retention is a whole number of days, 1 or more
+- When a feed has more than 10000 distinct hosts, programs, tags, services or components, the filter dropdowns and the analysis pickers list the 10000 most recently seen ones instead of the first 10000 in the alphabet. Migration 000030 adds the indexes
 - The meta list endpoints (hosts, programs, tags, services, components) and `GET /api/v1/analysis/hosts` and `/analysis/services` take a `search` parameter: a case-insensitive substring match over every cached value, exact match first, under the same 10000-value cap. The analysis host and service lists are now capped at 10000 too. Values with no event inside their feed's retention drop out of all these lists: the meta cache triggers record when each value last logged, at most once an hour (migration 000028), and the api prunes the caches hourly. Values cached before the upgrade count as seen at the migration, so they drop out one retention period later unless they log again
 - The host, program, service and component filter dropdowns and the analysis report picker look typed text up with that `search` parameter, so a value past the cap of the loaded list can still be picked; the program, service and component dropdowns gain a search box. A `*` pattern still matches the loaded list and can be picked as typed
 - Log messages and raw messages longer than 512 characters, and applog attrs JSON longer than 2048, now render as plain text without syntax colouring, so highlighting one message cannot hold up the page. Hostname wildcard filters in the feeds match with a linear scan instead of a regex, with the same results
@@ -209,6 +214,46 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Docker: the API and frontend images take Alpine's published security updates when they are built. The base images lag them, and the release scan refused the API image
+- Feeds: the browser's Back button returns to the place you had scrolled to, where it used to jump to the oldest loaded event
+- The status badge on a feed shows the state of that feed's stream, not of any stream. The dashboard offers to reset its layout when every widget is hidden, which it never did
+- Notification, mute and analysis schedule forms no longer close when a text selection ends outside them, and a tall channel form can be scrolled
+- rsyslog: the file with critical netlog messages is rotated at 10 MB. It grew without limit
+- Docker Compose passes the secrets set in `.env` on to the API. The example config no longer ships the API's own logs, which were refused without an API key
+- Digests: messages that differ only in a number or an address count as one top issue. Saving a digest schedule returns its time as it was given
+- A request stopped by the 30 second timeout is logged, and `serve` exits with an error when it cannot listen on its port
+- Password resets and deactivations report an error when the user's sessions could not be ended, and revoking an API key no longer answers "not found" when the database fails
+- Login while the LDAP directory is down says so, instead of "invalid username or password". Local accounts still log in
+- Python SDK: `logger.exception()` now sends the traceback, as the `exception` attr. A failed batch is sent once more instead of being dropped, and what is left at exit goes out in requests the server accepts. Entries the server would refuse are made to fit, since one of them took its whole batch with it. An `endpoint` that is not a URL raises `ValueError` instead of losing every log in silence, redirects are not followed, and `send_failed` counts entries, not batches
+- Analysis pages: a failed first load no longer stays on screen after later ones succeed, and a deleted report is not requested again every 3 seconds
+- Feeds: Escape and focus mode act only on the feed on screen, where they used to throw away the scrolled-back history of the others, and Escape in a dropdown or search field no longer jumps to live
+- Browser tabs left open: when the login has run out, a live feed goes to the login page instead of saying "Cannot connect to server" forever. After an upgrade, opening a page the tab had not loaded yet reloads it instead of doing nothing. The login page keeps retrying while the server is away
+- Notification forms: saving a rule or ntfy channel keeps `group_by` and `priority`, which only the API can set. An analysis schedule can be saved again after one of its channels was deleted (migration 000032 clears the ones already stuck). The notification log can be filtered on suppressed entries and says when it shows only the newest 500
+- Device pages: the first page of history is no longer counted twice in the totals, new errors show up in the critical list at once, and events that arrive while history loads are kept
+- Volume page: every tab refreshes while it is open, and a slow reply for another range is no longer drawn. The rsyslog queue chart no longer grows with the bucket size, the rsyslog tab says "no data since" when statistics stop instead of "all ok", and the taillight tab includes netlog in its event rate, chart and drop warnings
+- Home dashboard: the combined syslog trend no longer shows "NaN%" when a feed went silent, recent event lists refill after a break in the stream and say when they could not be loaded, and live events come back after an outage even if one feed keeps failing
+- Device pages: the top messages load much faster with long history, and an unknown host no longer has the address "invalid IP"
+- Docker Compose: logs that rsyslog has queued while the database is away now survive recreating its container (new volume `rsyslog-spool`)
+- CSV export: a file cut at 100,000 rows ends with a row that says so, and a database error fails the download. Both used to give a normal-looking but incomplete file
+- Taillight's own metric charts count all growth between snapshots. The 1 h charts showed half the real rate, and a restart showed up as millions of events
+- Alerts for app logs name both the service and the host in Slack, email and ntfy. Slack and email left out the service, ntfy digests the host
+- Live feeds: scrolling up after returning to live no longer repeats the newest rows, rows trimmed from a busy feed can be scrolled back to, rows that arrive while a page loads are kept, and a feed that was off screen during a connection gap reloads when it is opened
+- Time filter: a side left empty stays open. It used to become today at 00:00, which could turn "from 10:00" into "00:00 to 10:00"
+- `taillight-shipper`: `min_level` takes effect, and an unknown value stops startup. Levels such as `err`, `crit` and pino's numbers keep their severity instead of arriving as INFO, numeric times are read, and a value the shipper cannot read is kept as an attribute
+- `taillight-shipper` stops reading while its buffer is full instead of dropping lines, so the program piping into it can wait too. A file that is missing at startup is waited for, as the README said
+- AI reports cover the window on their label. A report that waited in the queue, or was started with "Run now", analysed the window that ended when it ran
+- AI reports: a cross-host cluster is one signature sent by several hosts in the same 5 minutes. Any 5 minutes with events from two hosts used to be reported as hosts firing the same signature
+- AI reports: hours without events show as gaps in the volume timeline, a severity level with no events in the baseline reads "no baseline" instead of "+0.0%", times are UTC as labelled, and the prompts no longer ask the model for per-signature and per-template baselines that it is not given
+- A summary digest is no longer skipped for the day because another digest was still being sent, or the server was restarting, in the minute it was due: digests may start up to 5 minutes late, and a channel that is down holds up neither other digests nor the digest's other channels
+- "Send now" on a digest no longer cancels the next scheduled one, and says so when a channel did not take it (`502`, `delivery_failed`) instead of always answering success
+- "Run now" on an analysis schedule before its time of day covers the period up to yesterday's scheduled time, not one that ends in the future
+- A short channel outage no longer drops alerts. When several alerts failed at once, the channel's circuit breaker opened and every alert waiting for a retry, or arriving in the next minute, was given up although the retry schedule had minutes left. They now wait for their next retry
+- "Last 1h", "Last 24h" and the other ranges on Home, the hosts page and the summary digests cover the whole range. They used to start at the first full hour, so at 18:14 "last 1h" showed 14 minutes of events against a full previous hour, and a host whose events were older than that was missing from the 1h host list
+- After the database connection drops, the live feed and the notification rules also get rows that committed late with a lower ID than one already sent, and every missed row instead of the first 10,000. No row is sent twice
+- A browser that falls 512 events behind on a live stream is disconnected and resyncs, instead of silently missing lines. The per-event "dropped" warning is gone: an eviction logs one line, so a slow applog client no longer feeds the log it is reading when the API ships its own logs
+- An event whose row could not be loaded because of a database fault is retried for about 20 seconds before it is given up on. It used to be skipped at once, so it was never shown live or checked against notification rules. `taillight_event_fetch_failures_total` counts the rows given up on
+- A browser that reconnects while the API is stopping is refused, instead of holding the shutdown open for up to 60 seconds
+- One app log entry whose `attrs` Postgres refuses no longer fails its whole ingest batch. Invalid UTF-8 and unpaired surrogate escapes in `attrs` are stored as U+FFFD, a number with more than 16383 fraction digits is refused with a 400 naming the entry, and any other refused entry is skipped and logged while the rest are stored
 - Frontend image: the `/api` proxy's DNS resolver is read from the container's `/etc/resolv.conf` at start instead of being hardcoded to Docker's `127.0.0.11`, so `/api` through the frontend container also works under Podman
 - `pkg/logshipper`: an empty message ships as `(empty)` and a record with a zero time is stamped with the current time. The ingest API rejects both, and one such entry took its whole batch and the next one with it
 - `pkg/logshipper`: `New` returns an error when `Service` or `Component` is over 128 bytes or `Host` over 256, the ingest API's limits, instead of starting a handler whose every batch is rejected
@@ -280,6 +325,10 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Security
 
+- A session or API key that is being created while an LDAP login takes over the same-name account is refused, so the previous holder keeps no access to the row
+- Netbox lookup errors in `GET /api/v1/netlog/{id}/netbox` are now `timed out` or `request failed`; the detail, which names the Netbox address, is logged only
+- The example reverse proxies and the bundled frontend proxy overwrite `X-Real-IP`, `X-Forwarded-Proto` and `X-Request-ID` on the stream routes too, so a client can no longer supply its own values there
+- An API key needs the `read` scope for `GET /api/v1/auth/me` and `GET /api/v1/auth/keys`, and user management is session-only. A local user who is not an admin can now change their own password; the route used to refuse them. **Upgrade:** automation that manages users with an admin key must use an admin session or `taillight useradd`
 - Device log pages reload their history when the live stream reports a gap (a `resync` or a long outage), as the feed pages already did. A live stream that drops soon after connecting now backs off instead of reconnecting every second; the backoff resets once a connection has stayed up for 30 seconds
 - A webhook's custom template that fails on an event's fields, and a permanent SMTP refusal at the end of a message, now fail only that notification and no longer count toward the channel's circuit breaker
 - An LDAP login that takes over a same-name local or OIDC account ends that account's sessions and API keys and clears its local password and OIDC link; an OIDC login no longer refreshes a row LDAP has taken over. Migration 000029 cleans rows taken over before this change that still have an OIDC link. **Upgrade:** a person moving from a local account to LDAP logs in again and creates new API keys. Rows with `auth_source = 'ldap'` and a non-empty `password_hash` were local accounts taken over earlier; review them by hand

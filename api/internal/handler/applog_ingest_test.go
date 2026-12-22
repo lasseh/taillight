@@ -199,6 +199,12 @@ func TestIngestAttrsLimits(t *testing.T) {
 		{name: "printed length just over the cap", attrs: `{"n":` + numberArray("1e-400", 162) + `}`, wantStatus: http.StatusBadRequest},
 		{name: "raw size under the cap but printed far over", attrs: numberArray("1e400", 10922), wantStatus: http.StatusBadRequest},
 		{name: "raw size over the cap", attrs: numberArray("1", 32769), wantStatus: http.StatusBadRequest},
+		{name: "fraction at the jsonb bound", attrs: `{"n":0.` + strings.Repeat("1", 16383) + `}`, wantStatus: http.StatusAccepted},
+		{name: "fraction past the jsonb bound", attrs: `{"n":0.` + strings.Repeat("1", 16384) + `}`, wantStatus: http.StatusBadRequest},
+		{name: "exponent moves the fraction past the bound", attrs: `{"n":0.` + strings.Repeat("1", 16383) + `e-1}`, wantStatus: http.StatusBadRequest},
+		{name: "exponent moves the fraction within the bound", attrs: `{"n":0.` + strings.Repeat("1", 16384) + `e1}`, wantStatus: http.StatusAccepted},
+		// Under the cap as sent. Each invalid byte becomes three.
+		{name: "repair grows it over the cap", attrs: `{"k":"` + strings.Repeat("\xffa", 20000) + `"}`, wantStatus: http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {
@@ -275,6 +281,58 @@ func TestIngestReplacesNULBytes(t *testing.T) {
 	}
 	if attrs["path"] != `C:\u0000` {
 		t.Errorf("attrs path = %q, an escaped backslash must not be read as a NUL", attrs["path"])
+	}
+}
+
+func TestRepairAttrs(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"empty", ``, ``},
+		{"nothing to repair", `{"k":"æ \n \\ \u00e6"}`, `{"k":"æ \n \\ \u00e6"}`},
+		{"lone high surrogate", `{"k":"a\uD800b"}`, `{"k":"a\ufffdb"}`},
+		{"lone low surrogate in a key", `{"\uDC00":1}`, `{"\ufffd":1}`},
+		{"lower-case hex", `{"k":"\ud83d"}`, `{"k":"\ufffd"}`},
+		{"high surrogate before another escape", `{"k":"\ud83d\n"}`, `{"k":"\ufffd\n"}`},
+		{"two high surrogates, then a low one", `{"k":"\ud83d\ud83d\ude00"}`, `{"k":"\ufffd\ud83d\ude00"}`},
+		{"valid pair", `{"k":"\ud83d\ude00"}`, `{"k":"\ud83d\ude00"}`},
+		{"NUL", `{"k":"\u0000"}`, `{"k":"\ufffd"}`},
+		{"escaped backslash before uD800", `{"k":"\\uD800"}`, `{"k":"\\uD800"}`},
+		{"escaped backslash before u0000", `{"k":"\\u0000"}`, `{"k":"\\u0000"}`},
+		{"invalid UTF-8", "{\"k\":\"a\xff\xfeb\"}", "{\"k\":\"a\ufffdb\"}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := json.RawMessage(tt.in)
+			if got := string(repairAttrs(in)); got != tt.want {
+				t.Errorf("repairAttrs(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+			if string(in) != tt.in {
+				t.Errorf("repairAttrs changed its input to %q", in)
+			}
+		})
+	}
+}
+
+// TestIngestReportsSkippedEntries covers a store that kept fewer entries than
+// it was given: the caller sees the stored count and the log says how many
+// were lost.
+func TestIngestReportsSkippedEntries(t *testing.T) {
+	ts := time.Now().UTC().Format(time.RFC3339)
+	entry := `{"timestamp":"` + ts + `","level":"INFO","msg":"m","service":"api","host":"web01"}`
+	store := &mockAppLogStore{inserted: []model.AppLogEvent{{ID: 1}}}
+	h := NewAppLogIngestHandler(store, broker.NewAppLogBroker(slog.Default()), slog.Default(), nil)
+
+	var log bytes.Buffer
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/applog/ingest",
+		strings.NewReader(`{"logs":[`+entry+`,`+entry+`,`+entry+`]}`))
+	req = req.WithContext(context.WithValue(req.Context(), ctxKeyLogger{}, slog.New(slog.NewTextHandler(&log, nil))))
+	rec := httptest.NewRecorder()
+	h.Ingest(rec, req)
+
+	if rec.Code != http.StatusAccepted || strings.TrimSpace(rec.Body.String()) != `{"accepted":1}` {
+		t.Errorf("got %d %s, want 202 with accepted 1", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(log.String(), "batch_size=3 stored=1 skipped=2") {
+		t.Errorf("log = %q, want the skipped count", log.String())
 	}
 }
 

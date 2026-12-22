@@ -5,11 +5,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,9 +32,14 @@ const (
 	// reconnectMaxBackoff is the maximum delay between reconnection attempts.
 	reconnectMaxBackoff = 30 * time.Second
 
-	// gapFillLimit caps how many rows a single gap-fill pass recovers per
-	// channel. Hitting it means recovery was incomplete (see fillGapForChannel).
-	gapFillLimit = 10000
+	// gapFillPageSize is how many rows one gap-fill query reads.
+	gapFillPageSize = 10000
+
+	// gapFillLookBack is how far below the highest ID already sent gap fill
+	// starts. A row gets its ID at insert and is announced at commit, so a slow
+	// transaction can commit an ID lower than one already sent. rsyslog inserts
+	// with 4 workers in batches of 128, far within this margin.
+	gapFillLookBack = 10000
 )
 
 // channelTable maps a NOTIFY channel name to its source table for gap fill queries.
@@ -79,9 +84,12 @@ type Listener struct {
 	bufferSize int
 	channels   []string // NOTIFY channels to LISTEN on.
 
-	// Per-channel lastSeenID tracking for gap fill on reconnect.
-	lastSeenSrvlogID atomic.Int64
-	lastSeenNetlogID atomic.Int64
+	pageSize int   // gapFillPageSize (lowered in tests)
+	lookBack int64 // gapFillLookBack (lowered in tests)
+
+	// progress holds what each channel has sent. Only the listen goroutine
+	// uses it.
+	progress map[string]*channelProgress
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -98,6 +106,50 @@ func NewListener(connStr string, pool *pgxpool.Pool, bufferSize int, logger *slo
 		bufferSize: bufferSize,
 		logger:     logger,
 		channels:   channels,
+		pageSize:   gapFillPageSize,
+		lookBack:   gapFillLookBack,
+		progress:   make(map[string]*channelProgress),
+	}
+}
+
+// channelProgress records the row IDs one channel has sent, so gap fill can
+// start below the highest of them without sending a row twice.
+type channelProgress struct {
+	floor int64 // first ID sent; rows before it predate this process
+	max   int64 // highest ID sent
+	sent  map[int64]struct{}
+}
+
+// mark records id as sent. IDs that gap fill no longer reaches are forgotten,
+// so the set stays bounded.
+func (p *channelProgress) mark(id, lookBack int64) {
+	if p.floor == 0 {
+		p.floor = id
+	}
+	p.max = max(p.max, id)
+	p.sent[id] = struct{}{}
+	if int64(len(p.sent)) > 2*lookBack {
+		maps.DeleteFunc(p.sent, func(id int64, _ struct{}) bool { return id <= p.max-lookBack })
+	}
+}
+
+// send puts n on ch and reports whether it did; a row that was sent before is
+// skipped. The error is non-nil only when ctx ends first.
+func (l *Listener) send(ctx context.Context, ch chan<- Notification, n Notification) (bool, error) {
+	p := l.progress[n.Channel]
+	if p == nil {
+		p = &channelProgress{sent: make(map[int64]struct{})}
+		l.progress[n.Channel] = p
+	}
+	if _, dup := p.sent[n.ID]; dup {
+		return false, nil
+	}
+	select {
+	case ch <- n:
+		p.mark(n.ID, l.lookBack)
+		return true, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
 	}
 }
 
@@ -129,22 +181,21 @@ func (l *Listener) Listen(ctx context.Context) (<-chan Notification, error) {
 		c := conn
 
 		for {
-			if err := l.recv(listenCtx, c, ch); err != nil {
-				if listenCtx.Err() != nil {
-					_ = c.Close(context.Background())
-					return
-				}
-				l.logger.Error("listener connection lost", "err", err)
+			err := l.recv(listenCtx, c, ch) // returns only when it fails
+			if listenCtx.Err() != nil {
 				_ = c.Close(context.Background())
-
-				c = l.reconnect(listenCtx)
-				if c == nil {
-					return
-				}
-
-				// Fill gap: push any events missed while disconnected.
-				l.fillGap(listenCtx, ch)
+				return
 			}
+			l.logger.Error("listener connection lost", "err", err)
+			_ = c.Close(context.Background())
+
+			c = l.reconnect(listenCtx)
+			if c == nil {
+				return
+			}
+
+			// Fill gap: push any events missed while disconnected.
+			l.fillGap(listenCtx, ch)
 		}
 	}()
 
@@ -250,34 +301,9 @@ func (l *Listener) recv(ctx context.Context, conn *pgx.Conn, ch chan<- Notificat
 			continue
 		}
 
-		select {
-		case ch <- Notification{Channel: notification.Channel, ID: id, ReceivedAt: receivedAt}:
-			l.storeLastSeenID(notification.Channel, id)
-		case <-ctx.Done():
-			return ctx.Err()
+		if _, err := l.send(ctx, ch, Notification{Channel: notification.Channel, ID: id, ReceivedAt: receivedAt}); err != nil {
+			return err
 		}
-	}
-}
-
-// storeLastSeenID updates the correct per-channel atomic based on the notification channel.
-func (l *Listener) storeLastSeenID(channel string, id int64) {
-	switch channel {
-	case "srvlog_ingest":
-		l.lastSeenSrvlogID.Store(id)
-	case "netlog_ingest":
-		l.lastSeenNetlogID.Store(id)
-	}
-}
-
-// lastSeenIDForChannel returns the last seen ID for the given notification channel.
-func (l *Listener) lastSeenIDForChannel(channel string) int64 {
-	switch channel {
-	case "srvlog_ingest":
-		return l.lastSeenSrvlogID.Load()
-	case "netlog_ingest":
-		return l.lastSeenNetlogID.Load()
-	default:
-		return 0
 	}
 }
 
@@ -290,10 +316,15 @@ func (l *Listener) fillGap(ctx context.Context, ch chan<- Notification) {
 	}
 }
 
-// fillGapForChannel runs gap fill for a single notification channel.
+// fillGapForChannel sends every row of one channel that committed while the
+// connection was down, page by page. It starts lookBack IDs below the highest
+// one sent, but never below the first this process sent: older rows would go
+// out as new events and fire alerts. Still missed are a row that commits more
+// than lookBack IDs late, one below the first ID sent, and rows stored while
+// the API itself was down.
 func (l *Listener) fillGapForChannel(ctx context.Context, ch chan<- Notification, notifyCh string) {
-	lastID := l.lastSeenIDForChannel(notifyCh)
-	if lastID == 0 {
+	p := l.progress[notifyCh]
+	if p == nil {
 		return // no baseline — nothing to fill
 	}
 
@@ -309,59 +340,57 @@ func (l *Listener) fillGapForChannel(ctx context.Context, ch chan<- Notification
 	}()
 
 	//nolint:gosec // table name comes from a hardcoded map, not user input
-	query := fmt.Sprintf("SELECT id, received_at FROM %s WHERE id > $1 ORDER BY id ASC LIMIT %d", table, gapFillLimit)
-	rows, err := l.pool.Query(ctx, query, lastID)
-	if err != nil {
-		if ctx.Err() != nil {
-			return // shutting down
+	query := fmt.Sprintf("SELECT id, received_at FROM %s WHERE id > $1 ORDER BY id LIMIT $2", table)
+	from := max(p.floor, p.max-l.lookBack)
+	sent := 0
+	defer func() {
+		if sent > 0 {
+			metrics.ListenerGapFillEventsTotal.WithLabelValues(notifyCh).Add(float64(sent))
+			l.logger.Info("gap fill sent missed events", "channel", notifyCh, "events", sent, "from_id", from)
 		}
-		l.logger.Error("gap fill query failed", "channel", notifyCh, "table", table, "last_seen_id", lastID, "err", err)
-		return
-	}
-	defer rows.Close()
-
-	var count int
-	for rows.Next() {
-		var id int64
-		var receivedAt pgtype.Timestamptz
-		if err := rows.Scan(&id, &receivedAt); err != nil {
-			if ctx.Err() != nil {
+	}()
+	for cursor := from; ; {
+		page, err := l.gapFillPage(ctx, query, cursor, notifyCh)
+		if err != nil {
+			if ctx.Err() == nil {
+				l.logger.Error("gap fill query failed", "channel", notifyCh, "table", table, "after_id", cursor, "err", err)
+			}
+			return
+		}
+		for _, n := range page {
+			ok, err := l.send(ctx, ch, n)
+			if err != nil {
 				return // shutting down
 			}
-			l.logger.Error("gap fill scan failed", "channel", notifyCh, "err", err)
+			if ok {
+				sent++
+			}
+			cursor = n.ID
+		}
+		if len(page) < l.pageSize {
 			return
+		}
+	}
+}
+
+// gapFillPage reads one page before any of it is sent, so a full notification
+// channel does not hold a pool connection the workers need to drain it.
+func (l *Listener) gapFillPage(ctx context.Context, query string, after int64, notifyCh string) ([]Notification, error) {
+	rows, err := l.pool.Query(ctx, query, after, l.pageSize)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Notification, error) {
+		n := Notification{Channel: notifyCh}
+		var receivedAt pgtype.Timestamptz
+		if err := row.Scan(&n.ID, &receivedAt); err != nil {
+			return n, err
 		}
 		// A received_at that is not finite cannot bound the fetch; the row
 		// goes out id-only, as the trigger sends it.
-		n := Notification{Channel: notifyCh, ID: id}
 		if receivedAt.InfinityModifier == pgtype.Finite {
 			n.ReceivedAt = receivedAt.Time
 		}
-		select {
-		case ch <- n:
-			l.storeLastSeenID(notifyCh, id)
-			count++
-		case <-ctx.Done():
-			return
-		}
-	}
-	if err := rows.Err(); err != nil {
-		if ctx.Err() != nil {
-			return // shutting down
-		}
-		l.logger.Error("gap fill rows error", "channel", notifyCh, "err", err)
-		return
-	}
-	if count > 0 {
-		metrics.ListenerGapFillEventsTotal.WithLabelValues(notifyCh).Add(float64(count))
-		l.logger.Info("gap fill complete", "channel", notifyCh, "events", count, "from_id", lastID)
-	}
-	// A full page means the outage exceeded the cap: only the oldest gapFillLimit
-	// rows were recovered and lastSeenID has advanced past the rest, so the gap
-	// is silently incomplete. Surface it distinctly (audit N10).
-	if count == gapFillLimit {
-		metrics.ListenerGapFillTruncatedTotal.WithLabelValues(notifyCh).Inc()
-		l.logger.Warn("gap fill truncated at cap, events may be missing",
-			"channel", notifyCh, "cap", gapFillLimit, "from_id", lastID)
-	}
+		return n, nil
+	})
 }

@@ -1,20 +1,17 @@
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { api, ApiError } from '@/lib/api'
 import { useSrvlogStream } from '@/composables/useSrvlogStream'
 import { useNetlogStream } from '@/composables/useNetlogStream'
 import { useAppLogStream } from '@/composables/useAppLogStream'
-import type {
-  SrvlogSummary,
-  AppLogSummary,
-  VolumeBucket,
-  SeverityVolumeBucket,
-} from '@/types/stats'
+import type { SrvlogSummary, AppLogSummary, VolumeBucket } from '@/types/stats'
 import type { SrvlogEvent } from '@/types/srvlog'
 import type { NetlogEvent } from '@/types/netlog'
 import type { AppLogEvent } from '@/types/applog'
 
 const SUMMARY_REFRESH_INTERVAL = 30_000 // 30 seconds
+// A heatmap cell is half an hour, and each refresh counts seven days of rows.
+const HEATMAP_REFRESH_INTERVAL = 5 * 60_000
 const RECONNECT_INTERVAL = 5_000 // 5 seconds when disconnected
 const MAX_RECENT_EVENTS = 10
 const HIGH_SEVERITY_MAX = 2 // srvlog: crit and above
@@ -80,9 +77,6 @@ export const useHomeStore = defineStore('home', () => {
   const srvlogHeatmap = ref<Record<string, number>>({})
   const netlogHeatmap = ref<Record<string, number>>({})
   const applogHeatmap = ref<Record<string, number>>({})
-  const srvlogSeverityVolume = ref<SeverityVolumeBucket[]>([])
-  const netlogSeverityVolume = ref<SeverityVolumeBucket[]>([])
-  const applogSeverityVolume = ref<SeverityVolumeBucket[]>([])
 
   // ── Cross-feed shaping: combined srvlog+netlog "syslog" getters ──
   // Same rationale as combinedRecentEvents: derivation lives in the store so
@@ -94,13 +88,9 @@ export const useHomeStore = defineStore('home', () => {
   )
 
   const syslogTrend = computed(() => {
-    const s = srvlogSummary.value
-    const n = netlogSummary.value
-    if (!s && !n) return 0
     const curr = syslogTotal.value
-    const sPrev = s && s.trend !== 0 ? s.total / (1 + s.trend / 100) : (s?.total ?? 0)
-    const nPrev = n && n.trend !== 0 ? n.total / (1 + n.trend / 100) : (n?.total ?? 0)
-    const prev = sPrev + nPrev
+    const prev =
+      (srvlogSummary.value?.previous_total ?? 0) + (netlogSummary.value?.previous_total ?? 0)
     if (prev === 0) return curr > 0 ? 100 : 0
     return ((curr - prev) / prev) * 100
   })
@@ -161,8 +151,15 @@ export const useHomeStore = defineStore('home', () => {
   const lastUpdated = ref<Date | null>(null)
   const range_ = ref(localStorage.getItem('home-range') ?? '24h')
 
-  let refreshTimer: ReturnType<typeof setInterval> | null = null
+  // The recent event lists may be missing events: their last load failed.
+  const recentFailed = ref(false)
+
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  let pollId = 0
+  let offline = false
+  let heatmapsAt = 0
   let fetchVersion = 0
+  let stopGapWatch: (() => void) | null = null
   let unsubSrvlog: (() => void) | null = null
   let unsubNetlog: (() => void) | null = null
   let unsubApplog: (() => void) | null = null
@@ -210,36 +207,21 @@ export const useHomeStore = defineStore('home', () => {
 
   // ── Fetchers ──
 
-  async function fetchSummaries() {
+  async function fetchSummaries(id: number) {
     if (!loaded.value) {
       loading.value = true
     }
 
-    let srvlogErr: unknown = null
-    let netlogErr: unknown = null
-    let applogErr: unknown = null
-
-    // Fetch independently so one failure doesn't block the other.
-    try {
-      const res = await api.getSrvlogSummary(range_.value)
-      srvlogSummary.value = res.data
-    } catch (e) {
-      srvlogErr = e
-    }
-
-    try {
-      const res = await api.getNetlogSummary(range_.value)
-      netlogSummary.value = res.data
-    } catch (e) {
-      netlogErr = e
-    }
-
-    try {
-      const res = await api.getAppLogSummary(range_.value)
-      applogSummary.value = res.data
-    } catch (e) {
-      applogErr = e
-    }
+    // Fetch independently so one failure doesn't block the others.
+    const [srvlog, netlog, applog] = await Promise.allSettled([
+      api.getSrvlogSummary(range_.value),
+      api.getNetlogSummary(range_.value),
+      api.getAppLogSummary(range_.value),
+    ])
+    if (id !== pollId) return // a newer poll, maybe for another range, has started
+    if (srvlog.status === 'fulfilled') srvlogSummary.value = srvlog.value.data
+    if (netlog.status === 'fulfilled') netlogSummary.value = netlog.value.data
+    if (applog.status === 'fulfilled') applogSummary.value = applog.value.data
 
     // Detect connection-level failures: network errors or gateway errors (502-504).
     const isConnectionErr = (e: unknown) =>
@@ -248,16 +230,15 @@ export const useHomeStore = defineStore('home', () => {
 
     // Collect all errors from the feeds.
     const feedErrors: { name: string; err: unknown }[] = []
-    if (srvlogErr) feedErrors.push({ name: 'srvlog', err: srvlogErr })
-    if (netlogErr) feedErrors.push({ name: 'netlog', err: netlogErr })
-    if (applogErr) feedErrors.push({ name: 'applog', err: applogErr })
+    if (srvlog.status === 'rejected') feedErrors.push({ name: 'srvlog', err: srvlog.reason })
+    if (netlog.status === 'rejected') feedErrors.push({ name: 'netlog', err: netlog.reason })
+    if (applog.status === 'rejected') feedErrors.push({ name: 'applog', err: applog.reason })
 
     const allFailed = feedErrors.length === 3
     const allConnection = feedErrors.every((f) => isConnectionErr(f.err))
 
     if (allFailed && allConnection) {
       error.value = 'connection'
-      startReconnect()
     } else if (feedErrors.length > 0) {
       error.value = feedErrors.map((f) => `${f.name}: ${errMsg(f.err)}`).join('; ')
     } else {
@@ -271,6 +252,7 @@ export const useHomeStore = defineStore('home', () => {
   async function fetchRecentEvents() {
     const version = ++fetchVersion
     const from = rangeToFrom(range_.value)
+    let failed = false
 
     try {
       const srvlogEventsRes = await api.getSrvlogs(
@@ -286,7 +268,7 @@ export const useHomeStore = defineStore('home', () => {
       srvlogSeenIds.clear()
       for (const e of events) srvlogSeenIds.add(e.id)
     } catch {
-      // Non-critical — keep existing data
+      failed = true // keep existing data
     }
 
     try {
@@ -303,7 +285,7 @@ export const useHomeStore = defineStore('home', () => {
       netlogSeenIds.clear()
       for (const e of events) netlogSeenIds.add(e.id)
     } catch {
-      // Non-critical — keep existing data
+      failed = true // keep existing data
     }
 
     try {
@@ -316,15 +298,17 @@ export const useHomeStore = defineStore('home', () => {
       applogSeenIds.clear()
       for (const e of events) applogSeenIds.add(e.id)
     } catch {
-      // Non-critical — keep existing data
+      failed = true // keep existing data
     }
 
     if (version === fetchVersion) {
+      recentFailed.value = failed
       lastUpdated.value = new Date()
     }
   }
 
   async function fetchHeatmaps() {
+    heatmapsAt = Date.now()
     // The heatmap reads only each bucket's total, so skip the per-host breakdown.
     const params = new URLSearchParams({ interval: '30m', range: '7d', totals_only: 'true' })
 
@@ -350,38 +334,27 @@ export const useHomeStore = defineStore('home', () => {
     }
   }
 
-  async function fetchSeverityTimelines() {
-    const params = new URLSearchParams({ interval: '15m', range: '24h' })
-
-    try {
-      const res = await api.getSrvlogSeverityVolume(params)
-      srvlogSeverityVolume.value = res.data ?? []
-    } catch {
-      // Non-critical — keep existing data
+  /**
+   * Refresh the summaries now and then again after a pause, sooner while the
+   * server is away. One chain runs at a time: a new call replaces the last.
+   */
+  async function poll() {
+    const id = ++pollId
+    clearTimeout(refreshTimer)
+    await fetchSummaries(id)
+    if (id !== pollId) return
+    const wasOffline = offline
+    offline = error.value === 'connection'
+    if (offline) {
+      unsubscribeStreams()
+    } else if (wasOffline) {
+      subscribeStreams()
+      fetchRecentEvents()
+      fetchHeatmaps()
+    } else if (Date.now() - heatmapsAt >= HEATMAP_REFRESH_INTERVAL) {
+      fetchHeatmaps()
     }
-
-    try {
-      const res = await api.getNetlogSeverityVolume(params)
-      netlogSeverityVolume.value = res.data ?? []
-    } catch {
-      // Non-critical — keep existing data
-    }
-
-    try {
-      const res = await api.getAppLogSeverityVolume(params)
-      applogSeverityVolume.value = res.data ?? []
-    } catch {
-      // Non-critical — keep existing data
-    }
-  }
-
-  let reconnectTimer: ReturnType<typeof setInterval> | null = null
-
-  /** Normal polling: refresh summaries, heatmaps, timelines. */
-  function refreshPolled() {
-    fetchSummaries()
-    fetchHeatmaps()
-    fetchSeverityTimelines()
+    refreshTimer = setTimeout(poll, offline ? RECONNECT_INTERVAL : SUMMARY_REFRESH_INTERVAL)
   }
 
   function subscribeStreams() {
@@ -391,56 +364,31 @@ export const useHomeStore = defineStore('home', () => {
     unsubNetlog = netlog.subscribe(onNetlogEvent)
     const applog = useAppLogStream()
     unsubApplog = applog.subscribe(onApplogEvent)
+    // The resumed streams do not replay every event missed in a long gap.
+    stopGapWatch = watch(
+      [srvlog.reconnectAfterGap, netlog.reconnectAfterGap, applog.reconnectAfterGap],
+      fetchRecentEvents,
+    )
   }
 
   function unsubscribeStreams() {
     unsubSrvlog?.()
     unsubNetlog?.()
     unsubApplog?.()
+    stopGapWatch?.()
     unsubSrvlog = null
     unsubNetlog = null
     unsubApplog = null
-  }
-
-  function stopReconnect() {
-    if (reconnectTimer) {
-      clearInterval(reconnectTimer)
-      reconnectTimer = null
-    }
-  }
-
-  /** Switch to fast reconnect polling (summaries only). */
-  function startReconnect() {
-    if (reconnectTimer) return // already reconnecting
-    // Pause normal polling and SSE while disconnected.
-    if (refreshTimer) {
-      clearInterval(refreshTimer)
-      refreshTimer = null
-    }
-    unsubscribeStreams()
-
-    reconnectTimer = setInterval(async () => {
-      await fetchSummaries()
-      if (error.value === null) {
-        // Server is back — stop reconnect, do a full data reload.
-        stopReconnect()
-        fetchRecentEvents()
-        fetchHeatmaps()
-        fetchSeverityTimelines()
-        subscribeStreams()
-        refreshTimer = setInterval(refreshPolled, SUMMARY_REFRESH_INTERVAL)
-      }
-    }, RECONNECT_INTERVAL)
+    stopGapWatch = null
   }
 
   function startRefresh() {
     stopRefresh()
-    fetchSummaries()
+    offline = false
+    subscribeStreams()
+    poll()
     fetchRecentEvents()
     fetchHeatmaps()
-    fetchSeverityTimelines()
-    subscribeStreams()
-    refreshTimer = setInterval(refreshPolled, SUMMARY_REFRESH_INTERVAL)
   }
 
   function setRange(r: string) {
@@ -452,18 +400,13 @@ export const useHomeStore = defineStore('home', () => {
     srvlogSeenIds.clear()
     netlogSeenIds.clear()
     applogSeenIds.clear()
-    fetchSummaries()
+    poll()
     fetchRecentEvents()
-    fetchHeatmaps()
-    fetchSeverityTimelines()
   }
 
   function stopRefresh() {
-    if (refreshTimer) {
-      clearInterval(refreshTimer)
-      refreshTimer = null
-    }
-    stopReconnect()
+    pollId++ // a poll still waiting for its reply must not schedule the next
+    clearTimeout(refreshTimer)
     unsubscribeStreams()
   }
 
@@ -486,6 +429,7 @@ export const useHomeStore = defineStore('home', () => {
     recentSrvlogEvents,
     recentNetlogEvents,
     recentApplogEvents,
+    recentFailed,
     combinedRecentEvents,
     syslogTotal,
     syslogTrend,
@@ -495,9 +439,6 @@ export const useHomeStore = defineStore('home', () => {
     srvlogHeatmap,
     netlogHeatmap,
     applogHeatmap,
-    srvlogSeverityVolume,
-    netlogSeverityVolume,
-    applogSeverityVolume,
     loading,
     loaded,
     error,

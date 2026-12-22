@@ -114,6 +114,7 @@ type TopSource struct {
 // (srvlog and netlog share the same summary structure).
 type SyslogSummary struct {
 	Total             int64           `json:"total"`
+	PreviousTotal     int64           `json:"previous_total"`
 	Trend             float64         `json:"trend"` // percentage change vs previous period
 	Errors            int64           `json:"errors"`
 	Warnings          int64           `json:"warnings"`

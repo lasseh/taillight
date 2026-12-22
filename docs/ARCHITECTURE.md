@@ -89,7 +89,7 @@ The two syslog pipelines are structurally identical and move events from source 
 
 6. **Fetch full event** -- A pool of bridge workers (`notification_workers`, default 4) started in `startBackgroundWorkers` (`cmd/taillight/serve.go`) reads from the notification channel and calls `ingestbridge.Dispatch`, which fetches the complete row by ID and `received_at` (`GetSrvlogAt`/`GetNetlogAt`, 30s timeout; by ID alone with `GetSrvlog`/`GetNetlog` when the payload had no timestamp), broadcasts it to the matching SSE broker, and hands it to the notification engine. Matching `received_at` lets the planner skip every chunk but the row's own, so the fetch does not scan compressed history.
 
-7. **Broker fan-out** -- `broker.SrvlogBroker` and `broker.NetlogBroker` are thin wrappers over a generic `Broker[E, F]` (`internal/broker/broker.go`). On `Broadcast(event)`, the broker JSON-marshals the event once, then iterates all subscribers. Each subscriber has a per-client filter; only matching events are sent. Events are written to per-client buffered channels (512 slots). If a client's channel is full, the event is dropped and a metric is incremented.
+7. **Broker fan-out** -- `broker.SrvlogBroker` and `broker.NetlogBroker` are thin wrappers over a generic `Broker[E, F]` (`internal/broker/broker.go`). On `Broadcast(event)`, the broker JSON-marshals the event once, then iterates all subscribers. Each subscriber has a per-client filter; only matching events are sent. Events are written to per-client buffered channels (512 slots). If a client's channel is full, the client is evicted: its stream ends and it reconnects and resyncs.
 
 8. **SSE to browser** -- The SSE handlers (`internal/handler/srvlog_sse.go`, `netlog_sse.go`) stream events as `text/event-stream` frames with `id:`, `event: srvlog`/`event: netlog`, and `data:` fields. A 15-second heartbeat keeps the connection alive. On initial connect, the handler backfills up to 100 recent events (or resumes from `Last-Event-ID`).
 
@@ -103,7 +103,7 @@ The applog pipeline uses HTTP ingest instead of rsyslog, and broadcasts in-proce
 
 3. **Server-captured metadata** -- The handler stamps `source_ip` (the resolved client IP) and `api_key_id` (the authenticating key) onto each row. Both come from the request context, never the body, so shippers cannot spoof them.
 
-4. **Batch INSERT** -- Validated entries are inserted via `store.InsertLogBatch` (pgx batch, `RETURNING` populates `id` and `received_at`). A trigger maintains the `applog_meta_cache` table; another computes `msg_pattern`.
+4. **Batch INSERT** -- Validated entries are inserted via `store.InsertLogBatch` (pgx batch, `RETURNING` populates `id` and `received_at`). If the database refuses an entry's content, the batch is retried one entry at a time and only that entry is skipped. A trigger maintains the `applog_meta_cache` table; another computes `msg_pattern`.
 
 5. **AppLogBroker fan-out** -- The ingest handler calls `broker.Broadcast(event)` for each inserted event — same generic broker, per-client filters, 512-slot buffered channels, drop-on-full.
 
@@ -134,7 +134,7 @@ The server uses `go-chi/chi/v5` as its router, configured in `setupRouter` (`cmd
 **Route groups by auth scope:**
 
 - **Unauthenticated** -- `GET /api/v1/config/features` (frontend feature flags), `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`
-- **Authenticated (session or key)** -- `GET /auth/me` and `GET /auth/keys` take any session or key. Minting a key (`POST /auth/keys`) takes a session only. Email/preference updates, key revocation and session revocation take a session or a key with the `admin` grant, so read and ingest keys get 403. Revoking another user's key also needs the `admin` grant. User management requires the `admin` scope.
+- **Authenticated (session or key)** -- `GET /auth/me` and `GET /auth/keys` take any session or a key with the `read` scope. Minting a key (`POST /auth/keys`) takes a session only. Email/preference updates, key revocation and session revocation take a session or a key with the `admin` grant, so read and ingest keys get 403. Revoking another user's key also needs the `admin` grant. User management takes an admin's session, never a key. Changing a password takes a session: a local user changes their own, an admin anyone's.
 - **Read** -- All GET endpoints: netlog/srvlog/applog list/detail/stream/export/meta/stats/device, hosts overview, juniper lookup, rsyslog + taillight metrics, notification config, summary schedules, analysis reports/schedules. Optionally behind auth via `auth_read_endpoints` config.
 - **Ingest** -- `POST /api/v1/applog/ingest`. Requires API key with `ingest` scope.
 - **Admin** -- Write operations: notification channel/rule CRUD, summary schedule CRUD + trigger, analysis report create/delete, analysis schedule CRUD + run-now, Juniper reference XLSX upload. Requires the `admin` grant.
@@ -160,7 +160,7 @@ Key design decisions:
 
 - **Per-client filtering** -- Each subscription carries a filter struct. `Broadcast` calls `filter.Matches(event)` before sending, so clients only receive events they're interested in.
 - **Buffered channels** -- Each client gets a 512-slot buffered channel (`subscriptionBufferSize`). This absorbs bursts without blocking the broadcast loop.
-- **Drop-on-full** -- If a client's channel is full (slow consumer), the event is dropped rather than blocking. A Prometheus counter tracks dropped events.
+- **Evict-on-full** -- A client whose channel is full (slow consumer) is disconnected rather than blocking the rest. It reconnects with the last ID it received and gets a replay or a `resync`. A Prometheus counter tracks the events not sent.
 - **Byte budget** -- Each subscription counts its queued marshalled bytes (`subscriptionByteBudget`, 16 MiB). A client whose backlog would pass it is evicted: its queue is discarded and its channel closed, which ends the stream, and the client resumes with `Last-Event-ID`.
 - **Limits** -- Hard cap of 1000 concurrent SSE clients per broker (`maxSubscribers`) and 20 per client key (`maxSubscribersPerClient`; the key is the authenticated user ID, falling back to the client IP). `Subscribe` returns `ErrTooManySubscribers` / `ErrTooManyClientSubscribers`.
 - **Marshal once** -- The event is JSON-marshaled a single time and the same bytes are shared across all subscriber channels, so REST and SSE payloads can never drift (both marshal the same model structs).
@@ -180,9 +180,9 @@ Key design decisions:
 `postgres.Listener` (`internal/postgres/listener.go`) manages a dedicated PostgreSQL connection for `LISTEN/NOTIFY`:
 
 - **Dedicated connection** -- Uses a raw `pgx.Conn` (not from the pool) because `WaitForNotification` blocks and would starve the pool. The listen goroutine is the connection's single owner; shutdown never touches the conn directly.
-- **Channels** -- Listens on `srvlog_ingest` and `netlog_ingest`. Notifications carry the row ID and its `received_at` as the payload; per-channel `lastSeenID` is tracked atomically.
+- **Channels** -- Listens on `srvlog_ingest` and `netlog_ingest`. Notifications carry the row ID and its `received_at` as the payload; the listener remembers per channel which IDs it has sent.
 - **Reconnection** -- On connection loss, the listener reconnects with exponential backoff (1s initial, 30s max) plus jitter to avoid thundering herd.
-- **Gap fill** -- After reconnecting, queries each feed table for `id > lastSeenID` (up to 10,000 rows per channel) to recover events missed during the disconnect. Hitting the cap logs a warning and increments a truncation metric — the gap was only partially recovered.
+- **Gap fill** -- After reconnecting, reads each feed table page by page from 10,000 IDs below the highest one sent, and sends the rows it has not sent before. The look-back finds rows that committed late with a lower ID. Rows from before this process's first notification are not replayed. See `docs/INTERNALS.md` for what stays unrecovered.
 - **Buffer monitoring** -- A goroutine checks channel utilization every 30s and warns at 80% capacity.
 - **Graceful shutdown** -- Cancels the context; the listen goroutine closes its own connection, and `Shutdown` waits (bounded by ctx) for it to exit.
 
@@ -238,7 +238,7 @@ Analysis feeds are `netlog`, `srvlog`, or `applog`, one per run; the combined `a
 
 ### Summary Scheduler
 
-When the notification engine is enabled, `scheduler.SummaryScheduler` runs on the same 60s tick and fires `summary_schedules` rows: periodic (daily/weekly/monthly) digests of log activity — top issues per feed, severity breakdowns — delivered through notification channels. Managed via `/api/v1/notifications/summaries` and the UI.
+When the notification engine is enabled, `scheduler.SummaryScheduler` runs on the same 60s tick, with the same firing window and double-fire guard, and fires `summary_schedules` rows: periodic (daily/weekly/monthly) digests of log activity — top issues per feed, severity breakdowns — delivered through notification channels. Managed via `/api/v1/notifications/summaries` and the UI.
 
 ### Clients
 
@@ -263,7 +263,7 @@ Authentication is handled by `internal/auth/middleware.go`:
 
 - `SessionOrAPIKey` -- Tries session cookie first, then Bearer token. Stores authenticated user (and scopes, for API keys) in context.
 - `RequireScope(scope)` -- Checks the grant. API keys hold a scope if it is listed or they hold `admin`. Session auth holds every non-admin scope. The `admin` scope additionally requires the user's current admin flag for sessions and API keys alike: a session is *not* a blanket admin grant, and an admin-scope key grants admin only while its owner is an admin. When a login clears a user's admin flag, the user's admin-scope keys are revoked in the same transaction.
-- `RequireSession` -- Refuses any API key with 403. Guards key minting, so no key can create a key that outlives it.
+- `RequireSession` -- Refuses any API key with 403. Guards key minting, password changes and user management, so no key can create a credential that outlives it.
 - `RequireSessionOrAdminKey` -- Lets every session through and refuses an API key without the `admin` grant with 403. Guards the account writes (email, preferences, key revocation, revoke-all sessions).
 - `AllowAnonymous` -- Used when auth is disabled; stores a synthetic anonymous user.
 
@@ -390,7 +390,8 @@ CREATE TABLE applog_events (
 | `idx_applog_service_received` | `(service, received_at DESC)` | Service filter |
 | `idx_applog_level_received` | `(level, received_at DESC)` | Level filter |
 | `idx_applog_host_received` | `(host, received_at DESC)` | Host filter |
-| `idx_applog_search` | `search_vector (GIN)` | Full-text search |
+
+`search_vector` is unused since search moved to substring matching (migration 000031).
 
 **Triggers:** `trg_applog_meta_cache` (service/component/host upsert) and `trg_applog_msg_pattern`. The continuous aggregate `applog_summary_hourly` buckets counts by hour × service × level.
 
@@ -402,7 +403,7 @@ users (id UUID PK, username TEXT UNIQUE (case-insensitive), password_hash, email
     is_active, is_admin, preferences JSONB, auth_source ['local','ldap','oidc'],
     oidc_issuer, oidc_subject (UNIQUE pair when set), ...)
 
--- sessions: SHA-256 hashed tokens, expiry, last-seen tracking
+-- sessions: SHA-256 hashed tokens, expiry (last_seen_at keeps the login time)
 sessions (token_hash TEXT PK, user_id FK, expires_at, last_seen_at, ip_address, user_agent)
 
 -- api_keys: SHA-256 hashed keys, scopes array, optional expiry
@@ -525,7 +526,13 @@ The standard deployment runs 4 containers on a bridge network:
 - `rsyslog` -- `logger -t healthcheck test` (30s interval)
 - `frontend` -- `wget --spider http://127.0.0.1:8080/healthz` (10s interval)
 
-**Volumes:** `pgdata` for PostgreSQL data persistence. Config mounted read-only at `/config.yml`. All containers use the `json-file` logging driver so container logs never leak into host syslog (the API ships its own logs via the built-in logshipper instead).
+**Volumes:** `pgdata` for PostgreSQL data persistence, and `rsyslog-spool` for logs rsyslog has queued while the database is away, so recreating its container keeps them. Config mounted read-only at `/config.yml`. All containers use the `json-file` logging driver so container logs never leak into host syslog (the API ships its own logs via the built-in logshipper instead).
+
+**Newer TimescaleDB image:** pulling one does not upgrade the extension in an existing database. After the pull, run this. The image ships only the newer versions of the library, so a database left too far behind stops loading.
+
+```sh
+docker compose exec postgres psql -X -U taillight -d taillight -c 'ALTER EXTENSION timescaledb UPDATE'
+```
 
 ### Production (nginx Reverse Proxy)
 
@@ -640,14 +647,13 @@ The router's `beforeEach` hook redirects unauthenticated users to `/login` unles
 - **Heartbeat** -- 15-second interval keeps connections alive through proxies; every write carries a 30s deadline so a dead client can't wedge a handler.
 - **Backfill** -- Up to 100 recent events sent on connect, avoiding empty initial state. A resume that misses more than 100 events gets `event: resync` and the SPA reloads history.
 - **Lifetime** -- Every stream ends after 5 minutes, give or take 45 s drawn per stream so reconnects do not line up, and the client reconnects through auth again, so withdrawn credentials stop receiving events within 5 minutes 45 seconds.
-- **Drop-on-full** -- Slow clients get events dropped rather than blocking the broadcast loop.
+- **Evict-on-full** -- Slow clients are disconnected and resync, rather than blocking the broadcast loop.
 - **Byte budget** -- A client more than 16 MiB of events behind is disconnected and resumes from its last event, so a slow reader holds a bounded share of API heap.
 
 ### rsyslog
 
 - **Main queue** -- LinkedList queue, 50,000 entries, 5 GB disk overflow, 4 worker threads.
-- **Discard policy** -- At 45,000 entries (90%), info/debug messages are discarded first.
-- **PostgreSQL queues** -- One per feed: 50,000 entries, 2 GB disk, 4 workers, 128 INSERTs per batch transaction, infinite retry.
+- **PostgreSQL queues** -- Network messages go straight to these, not through the main queue. One per feed: 50,000 entries, 2 GB disk, 4 workers, 128 INSERTs per batch transaction, infinite retry.
 - **UDP threads** -- 8 receiver threads with batch size 128 for high-throughput UDP ingestion.
 - **TCP sessions** -- Capped (200 netlog / 500 srvlog) to prevent fd exhaustion.
 
@@ -657,7 +663,7 @@ The router's `beforeEach` hook redirects unauthenticated users to `/login` unles
 
 Taillight supports three authentication configurations:
 
-1. **No auth** (`auth_enabled: false`) -- All endpoints are public. An anonymous user is injected into the context. Suitable for private networks only.
+1. **No auth** (`auth_enabled: false`) -- Reading and ingest are public, and admin changes are refused for everyone. An anonymous user is injected into the context. Suitable for private networks only.
 2. **Auth without read protection** (`auth_enabled: true`, `auth_read_endpoints: false`) -- Write and ingest endpoints require authentication. Read endpoints (GET) are public.
 3. **Full auth** (`auth_enabled: true`, `auth_read_endpoints: true`) -- All endpoints require authentication. This is the default and the recommendation for production.
 
@@ -704,7 +710,7 @@ The frontend's nginx serves its own header set plus a report-only CSP (see Deplo
 - **Session tokens** -- 32 bytes of `crypto/rand`, base64-encoded, stored as SHA-256 hash
 - **API keys** -- `tl_` prefix + 43 base62 chars (crypto/rand), stored as SHA-256 hash
 - **Key display** -- Only the first 10 characters stored as `key_prefix` for identification
-- **Secrets via env** -- `SMTP_PASSWORD`, `NETBOX_TOKEN`, `LDAP_BIND_PASSWORD`, `LOGSHIPPER_API_KEY` are explicitly env-bindable so they never need to live in the config file
+- **Secrets via env** -- every secret can be set in the environment instead of the config file, e.g. `SMTP_PASSWORD`, and `docker-compose.yml` passes them on from `.env`
 
 ### Demo Mode
 

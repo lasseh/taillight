@@ -386,6 +386,66 @@ func TestLoadRejectsUnparsableBoolForEveryKey(t *testing.T) {
 	}
 }
 
+// TestLoadNumbersAndDurations verifies a number or duration that does not
+// parse stops Load with an error naming the key. Such a retention value used to
+// load as 1 day, which startup then applied as the delete policy.
+func TestLoadNumbersAndDurations(t *testing.T) {
+	const days, timeout = "retention.netlog_days", "notification.send_timeout"
+	tests := []struct {
+		key, value string
+		wantErr    bool
+	}{
+		{key: days, value: "960"},
+		{key: days, value: `"960"`},
+		{key: days, value: "180d", wantErr: true},
+		{key: days, value: "6 months", wantErr: true},
+		{key: days, value: "0", wantErr: true},
+		{key: days, value: "-5", wantErr: true},
+		{key: days, value: `""`, wantErr: true},
+		{key: timeout, value: "1m30s"},
+		{key: timeout, value: "10", wantErr: true},
+		{key: timeout, value: "10sec", wantErr: true},
+		{key: timeout, value: "-10s", wantErr: true},
+		{key: timeout, value: "0", wantErr: true},
+		{key: "notification.rule_refresh_interval", value: "0s", wantErr: true},
+		{key: "notification.default_coalesce", value: "0"},
+		{key: "logshipper.batch_size", value: "many", wantErr: true},
+		{key: "db_max_conns", value: "ten", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key+"="+tt.value, func(t *testing.T) {
+			yml := tt.key + ": " + tt.value + "\n"
+			section, name, nested := strings.Cut(tt.key, ".")
+			if nested {
+				yml = section + ":\n  " + name + ": " + tt.value + "\n"
+			} else {
+				name = section
+			}
+			path := filepath.Join(t.TempDir(), "config.yml")
+			if err := os.WriteFile(path, []byte(yml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(path)
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("Load() with %q: %v", yml, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("Load() with %q: error = %v, want one naming %s", yml, err, name)
+			}
+		})
+	}
+
+	t.Run("from the environment", func(t *testing.T) {
+		t.Setenv("RETENTION_NETLOG_DAYS", "180d")
+		if cfg, err := Load(); err == nil {
+			t.Errorf("RETENTION_NETLOG_DAYS=180d loaded as %d days, want an error", cfg.Retention.NetlogDays)
+		}
+	})
+}
+
 // TestLoadNestedSecretEnvOverride verifies dotted secret keys are overridable
 // via their flat env vars, as the docs/config example promise (audit S4).
 func TestLoadNestedSecretEnvOverride(t *testing.T) {
@@ -393,6 +453,9 @@ func TestLoadNestedSecretEnvOverride(t *testing.T) {
 	t.Setenv("NETBOX_TOKEN", "netbox-secret")
 	t.Setenv("LDAP_BIND_PASSWORD", "ldap-secret")
 	t.Setenv("LOGSHIPPER_API_KEY", "shipper-secret")
+	t.Setenv("SMTP_USERNAME", "smtp-user")
+	t.Setenv("OIDC_CLIENT_SECRET", "oidc-secret")
+	t.Setenv("ANALYSIS_API_KEY", "analysis-secret")
 
 	cfg, err := Load()
 	if err != nil {
@@ -404,12 +467,18 @@ func TestLoadNestedSecretEnvOverride(t *testing.T) {
 		"netbox.token":       cfg.Netbox.Token,
 		"ldap.bind_password": cfg.LDAP.BindPassword,
 		"logshipper.api_key": cfg.LogShipper.APIKey,
+		"smtp.username":      cfg.SMTP.Username,
+		"oidc.client_secret": cfg.OIDC.ClientSecret,
+		"analysis.api_key":   cfg.Analysis.APIKey,
 	}
 	want := map[string]string{
 		"smtp.password":      "smtp-secret",
 		"netbox.token":       "netbox-secret",
 		"ldap.bind_password": "ldap-secret",
 		"logshipper.api_key": "shipper-secret",
+		"smtp.username":      "smtp-user",
+		"oidc.client_secret": "oidc-secret",
+		"analysis.api_key":   "analysis-secret",
 	}
 	for key, got := range cases {
 		if got != want[key] {

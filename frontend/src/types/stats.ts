@@ -40,6 +40,7 @@ export interface TopSource {
 
 export interface SrvlogSummary {
   total: number
+  previous_total: number
   trend: number
   errors: number
   warnings: number
@@ -54,16 +55,6 @@ export interface AppLogSummary {
   warnings: number
   level_breakdown: LevelCount[]
   top_services: TopSource[]
-}
-
-export interface SeverityVolumeBucket {
-  time: string
-  total: number
-  by_severity: Record<string, number>
-}
-
-export interface SeverityVolumeResponse {
-  data: SeverityVolumeBucket[]
 }
 
 export interface SrvlogSummaryResponse {

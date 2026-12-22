@@ -38,7 +38,7 @@ func TestSendWithRetry_RetriesBypassRateLimiter(t *testing.T) {
 	ch := Channel{ID: 10, Name: "email1", Type: ChannelTypeEmail, Enabled: true}
 	payload := Payload{Kind: EventKindSrvlog, EventCount: 1}
 
-	e.sendWithRetry(context.Background(), rule, ch, payload)
+	e.sendWithRetry(context.Background(), rule, ch, payload) //nolint:errcheck // the log entries are asserted
 
 	expected := len(retrySchedule) + 1
 	if got := int(atomic.LoadInt64(&backend.attempts)); got != expected {
@@ -69,7 +69,7 @@ func TestSendWithRetry_RateLimitStillGatesPerNotification(t *testing.T) {
 	payload := Payload{Kind: EventKindSrvlog, EventCount: 1}
 
 	for range 3 {
-		e.sendWithRetry(context.Background(), rule, ch, payload)
+		e.sendWithRetry(context.Background(), rule, ch, payload) //nolint:errcheck // the log entries are asserted
 	}
 
 	var sent, suppressed int

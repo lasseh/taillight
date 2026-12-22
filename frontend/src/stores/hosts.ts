@@ -9,8 +9,8 @@ const PAGE_SIZE = 100
 const SEARCH_DEBOUNCE_MS = 300
 
 export const useHostsStore = defineStore('hosts', () => {
-  // One page of hosts. The server applies the search, filters, sort and
-  // paging; total counts every host that matches.
+  // One page of hosts. The server applies the search, sort and paging; total
+  // counts every host that matches.
   const hosts = ref<HostEntry[]>([])
   const total = ref(0)
   const offset = ref(0)
@@ -18,14 +18,10 @@ export const useHostsStore = defineStore('hosts', () => {
   const range_ = ref(localStorage.getItem('hosts-range') ?? '24h')
   const loading = ref(false)
   const error = ref<string | null>(null)
-  const expanded = ref<Set<string>>(new Set())
 
-  // Filters + sort (sent to the server).
+  // Search and sort (sent to the server).
   const search = ref('')
-  const statusFilter = ref<'all' | 'healthy' | 'warning' | 'critical'>('all')
-  const feedFilter = ref<'all' | 'srvlog' | 'netlog' | 'both'>('all')
   const sortBy = ref<HostSort>('errors')
-  const groupBy = ref<'none' | 'feed' | 'status'>('none')
 
   let refreshTimer: ReturnType<typeof setInterval> | null = null
   let fetchVersion = 0
@@ -40,8 +36,6 @@ export const useHostsStore = defineStore('hosts', () => {
       offset: String(offset.value),
     })
     if (search.value) params.set('search', search.value)
-    if (statusFilter.value !== 'all') params.set('status', statusFilter.value)
-    if (feedFilter.value !== 'all') params.set('feed', feedFilter.value)
     try {
       const res = await api.getHostsSummary(params)
       if (version !== fetchVersion) return
@@ -62,13 +56,13 @@ export const useHostsStore = defineStore('hosts', () => {
     }
   }
 
-  // A new search, filter, sort or range starts again at the first page.
+  // A new search, sort or range starts again at the first page.
   function fetchFirstPage() {
     offset.value = 0
     fetchHosts()
   }
   watch(search, useDebounceFn(fetchFirstPage, SEARCH_DEBOUNCE_MS))
-  watch([statusFilter, feedFilter, sortBy], fetchFirstPage)
+  watch(sortBy, fetchFirstPage)
 
   function nextPage() {
     if (offset.value + PAGE_SIZE >= total.value) return
@@ -86,22 +80,6 @@ export const useHostsStore = defineStore('hosts', () => {
     range_.value = r
     localStorage.setItem('hosts-range', r)
     fetchFirstPage()
-  }
-
-  function setStatusFilter(s: 'all' | 'healthy' | 'warning' | 'critical') {
-    statusFilter.value = s
-  }
-
-  function toggle(hostname: string) {
-    if (expanded.value.has(hostname)) {
-      expanded.value.delete(hostname)
-    } else {
-      expanded.value.add(hostname)
-    }
-  }
-
-  function collapseAll() {
-    expanded.value.clear()
   }
 
   function startRefresh() {
@@ -124,19 +102,12 @@ export const useHostsStore = defineStore('hosts', () => {
     range_,
     loading,
     error,
-    expanded,
     search,
-    statusFilter,
-    feedFilter,
     sortBy,
-    groupBy,
     fetchHosts,
     nextPage,
     prevPage,
     setRange,
-    setStatusFilter,
-    toggle,
-    collapseAll,
     startRefresh,
     stopRefresh,
   }

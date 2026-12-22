@@ -18,6 +18,13 @@ import (
 
 const touchBufferSize = 256
 
+// ErrHolderChanged is returned by CreateSession and CreateAPIKey when the
+// user's auth_source is no longer the one the caller authenticated against: an
+// LDAP login took the row over (see endPriorAccess). The share lock both take
+// orders them against that takeover, so whichever commits first, the previous
+// holder is left without access.
+var ErrHolderChanged = errors.New("account changed holder")
+
 type touchOp struct {
 	query string
 	arg   any
@@ -451,14 +458,19 @@ func (s *AuthStore) refreshOIDCUser(ctx context.Context, issuer, subject string,
 
 // --- Sessions ---
 
-// CreateSession inserts a new session row.
-func (s *AuthStore) CreateSession(ctx context.Context, tokenHash string, userID [16]byte, expiresAt time.Time, ip, userAgent string) error {
-	_, err := s.pool.Exec(ctx,
+// CreateSession inserts a new session row for user as the caller read it. It
+// returns ErrHolderChanged when the row has changed holder since.
+func (s *AuthStore) CreateSession(ctx context.Context, tokenHash string, user model.User, expiresAt time.Time, ip, userAgent string) error {
+	tag, err := s.pool.Exec(ctx,
 		`INSERT INTO sessions (token_hash, user_id, expires_at, ip_address, user_agent)
-		 VALUES ($1, $2, $3, $4::inet, $5)`,
-		tokenHash, userID, expiresAt, ip, userAgent)
+		 SELECT $1::text, u.id, $3::timestamptz, $4::inet, $5::text
+		 FROM users u WHERE u.id = $2 AND u.auth_source = $6 FOR SHARE`,
+		tokenHash, user.ID, expiresAt, ip, userAgent, user.AuthSource)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrHolderChanged
 	}
 	return nil
 }
@@ -486,13 +498,6 @@ func (s *AuthStore) GetSession(ctx context.Context, tokenHash string) (model.Ses
 	if err != nil {
 		return model.SessionWithUser{}, fmt.Errorf("get session: %w", err)
 	}
-
-	// Touch last_seen asynchronously via bounded worker.
-	s.enqueueTouch(touchOp{
-		query: `UPDATE sessions SET last_seen_at = now() WHERE token_hash = $1`,
-		arg:   tokenHash,
-	})
-
 	return sw, nil
 }
 
@@ -544,16 +549,21 @@ func (s *AuthStore) CleanExpiredSessions(ctx context.Context) (int64, error) {
 
 // --- API Keys ---
 
-// CreateAPIKey inserts a new API key row.
-func (s *AuthStore) CreateAPIKey(ctx context.Context, userID [16]byte, name, keyHash, keyPrefix string, scopes []string, expiresAt *time.Time) (model.APIKeyRow, error) {
+// CreateAPIKey inserts a new API key row for user as the caller read it. It
+// returns ErrHolderChanged when the row has changed holder since.
+func (s *AuthStore) CreateAPIKey(ctx context.Context, user model.User, name, keyHash, keyPrefix string, scopes []string, expiresAt *time.Time) (model.APIKeyRow, error) {
 	var k model.APIKeyRow
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO api_keys (user_id, name, key_hash, key_prefix, scopes, expires_at)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		 SELECT u.id, $2::text, $3::text, $4::text, $5::text[], $6::timestamptz
+		 FROM users u WHERE u.id = $1 AND u.auth_source = $7 FOR SHARE
 		 RETURNING id, user_id, name, key_hash, key_prefix, scopes, expires_at, revoked_at, last_used_at, created_at`,
-		userID, name, keyHash, keyPrefix, scopes, expiresAt,
+		user.ID, name, keyHash, keyPrefix, scopes, expiresAt, user.AuthSource,
 	).Scan(&k.ID, &k.UserID, &k.Name, &k.KeyHash, &k.KeyPrefix, &k.Scopes,
 		&k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt, &k.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.APIKeyRow{}, ErrHolderChanged
+	}
 	if err != nil {
 		return model.APIKeyRow{}, fmt.Errorf("create api key: %w", err)
 	}

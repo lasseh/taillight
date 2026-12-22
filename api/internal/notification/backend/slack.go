@@ -162,7 +162,7 @@ func buildSlackInitial(p notification.Payload) string {
 
 	if p.AppLogEvent != nil {
 		e := p.AppLogEvent
-		summary = fmt.Sprintf("%s - %s", e.Host, e.Level)
+		summary = fmt.Sprintf("%s %s - %s", e.Service, e.Host, e.Level)
 		message = e.Msg
 	}
 
@@ -200,7 +200,7 @@ func buildSlackDigest(p notification.Payload) string {
 
 	if p.AppLogEvent != nil {
 		e := p.AppLogEvent
-		summary = fmt.Sprintf("%s - %s (digest)", e.Host, e.Level)
+		summary = fmt.Sprintf("%s %s - %s (digest)", e.Service, e.Host, e.Level)
 		lastMessage = e.Msg
 	}
 

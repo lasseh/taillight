@@ -94,7 +94,7 @@ func TestSendWithRetry_SucceedsAfterFailures(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		e.sendWithRetry(context.Background(), rule, ch, payload)
+		e.sendWithRetry(context.Background(), rule, ch, payload) //nolint:errcheck // the log entries are asserted
 		close(done)
 	}()
 
@@ -132,7 +132,7 @@ func TestSendWithRetry_ExhaustsAndGivesUp(t *testing.T) {
 	ch := Channel{ID: 20, Name: "w2", Type: ChannelTypeWebhook, Enabled: true}
 	payload := Payload{Kind: EventKindSrvlog, EventCount: 1}
 
-	e.sendWithRetry(context.Background(), rule, ch, payload)
+	e.sendWithRetry(context.Background(), rule, ch, payload) //nolint:errcheck // the log entries are asserted
 
 	entries := store.snapshot()
 	expected := len(retrySchedule) + 1
@@ -157,7 +157,7 @@ func TestSendWithRetry_FirstTrySuccess(t *testing.T) {
 	ch := Channel{ID: 30, Name: "w3", Type: ChannelTypeWebhook, Enabled: true}
 	payload := Payload{Kind: EventKindSrvlog, EventCount: 1}
 
-	e.sendWithRetry(context.Background(), rule, ch, payload)
+	e.sendWithRetry(context.Background(), rule, ch, payload) //nolint:errcheck // the log entries are asserted
 
 	entries := store.snapshot()
 	if len(entries) != 1 {

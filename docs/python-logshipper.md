@@ -74,7 +74,10 @@ TaillightHandler(
 )
 ```
 
-All parameters are keyword arguments.
+All parameters are keyword arguments. The constructor raises `ValueError` for
+what could never be delivered: an `endpoint` that is not a full `http(s)://`
+URL, an empty `service` or `host`, a `service` or `component` over 128 bytes,
+or a `host` over 256 bytes.
 
 | Parameter        | Type    | Default              | Required | Description                                                                 |
 |------------------|---------|----------------------|----------|-----------------------------------------------------------------------------|
@@ -83,7 +86,7 @@ All parameters are keyword arguments.
 | `service`        | `str`   | `""`                 | no*      | Service name attached to every entry. *The server requires this field — set it here or entries fail validation |
 | `component`      | `str`   | `""`                 | no       | Optional component label. Omitted from the JSON payload when empty          |
 | `host`           | `str`   | `socket.gethostname()` | no     | Host/instance identifier. Auto-detected if not set                          |
-| `batch_size`     | `int`   | `100`                | no       | Flush when the batch reaches this many entries                              |
+| `batch_size`     | `int`   | `100`                | no       | Flush when the batch reaches this many entries. At most 1000, the server's limit |
 | `flush_interval` | `float` | `1.0`                | no       | Flush at least this often (seconds). Whichever of `batch_size` or `flush_interval` is reached first triggers a flush |
 | `buffer_size`    | `int`   | `1024`               | no       | Internal queue capacity. Entries are silently dropped when the queue is full |
 | `timeout`        | `float` | `5.0`                | no       | HTTP request timeout in seconds                                             |
@@ -133,7 +136,16 @@ it's treated as a reserved field. Rename your key to avoid this.
 
 **Non-serializable values:** The SDK uses `json.dumps(default=str)`, so any
 object that isn't JSON-serializable is converted to its `str()` representation
-rather than raising an error.
+rather than raising an error. So are values JSON has no form for, such as NaN.
+
+**Size:** the server allows 64 KB of attrs per entry. Larger ones are replaced
+by `_attrs_dropped_bytes`, which holds their size. The message is still sent.
+
+### Exceptions
+
+`logger.exception()` and `exc_info=True` send the traceback as the `exception`
+attr, and `stack_info=True` sends the stack as `stack`. Both keep their last
+32 KB, and take the place of an extra field with the same name.
 
 ### Nested and complex values
 
@@ -165,6 +177,9 @@ Each log entry is serialized by the SDK into this JSON structure:
     }
 }
 ```
+
+An empty message is sent as `(empty)`, a message over 64 KB is cut at the end,
+and a `source` over 256 bytes at the front.
 
 Entries are batched and sent as:
 
@@ -222,6 +237,11 @@ applies exponential backoff:
 Backoff resets to zero on the first successful send. During backoff, `emit()`
 still accepts entries into the queue (they may drop if the queue fills up).
 
+A failed batch is sent once more after the pause, and is dropped if that fails
+too. It is not sent again when the server refused its content: any 4xx other
+than 401, 408 and 429. A redirect counts as a refusal and is not followed, so
+use the final URL as `endpoint`.
+
 A **one-time warning** is printed to stderr on the first failure:
 ```
 taillight-sdk: first send failure (HTTP 401), will retry with backoff — check endpoint and API key
@@ -247,9 +267,10 @@ handler.shutdown(timeout=5.0)
 **What `shutdown()` does:**
 1. Signals the background thread to stop
 2. Joins the thread (waits up to `timeout` seconds)
-3. Drains any remaining entries from the queue
-4. Flushes them synchronously in a final HTTP POST
-5. Unregisters the atexit hook
+3. Sends what is left, in batches of `batch_size`. After one failure the rest
+   is counted in `send_failed` and dropped, so that a server that is away does
+   not hold up the exit
+4. Unregisters the atexit hook
 
 `shutdown()` is **idempotent** — safe to call multiple times.
 
@@ -262,7 +283,7 @@ The handler exposes two read-only properties for health checks:
 
 ```python
 handler.dropped      # int — entries dropped because the queue was full
-handler.send_failed  # int — batch send attempts that failed (HTTP errors, timeouts, etc.)
+handler.send_failed  # int — entries that could not be delivered (HTTP errors, timeouts, etc.)
 ```
 
 Example health check:
@@ -539,7 +560,7 @@ server config, the `Authorization` header is optional.
 | `host`      | **yes**  | string | 256 chars  | Hostname or instance identifier                             |
 | `component` | no       | string | 128 chars  | Component or subsystem label                                |
 | `source`    | no       | string | 256 chars  | Source file and line (e.g., `app.py:42`)                    |
-| `attrs`     | no       | object | 64 KB      | Arbitrary JSON key-value pairs                              |
+| `attrs`     | no       | object | 64 KB      | Arbitrary JSON key-value pairs. Numbers take at most 16383 fraction digits and an exponent within ±400. Invalid UTF-8, NUL and unpaired surrogates are stored as U+FFFD |
 
 ### Batch limits
 
@@ -554,7 +575,7 @@ server config, the `Authorization` header is optional.
 {"accepted": 5}
 ```
 
-The `accepted` field contains the number of entries stored.
+The `accepted` field contains the number of entries stored. It is lower than the batch size when the database refused the content of an entry; the rest of the batch is stored.
 
 ### Error responses
 

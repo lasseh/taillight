@@ -17,11 +17,13 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/lasseh/taillight/internal/auth"
 	"github.com/lasseh/taillight/internal/ldap"
 	"github.com/lasseh/taillight/internal/model"
 	oidcauth "github.com/lasseh/taillight/internal/oidc"
+	"github.com/lasseh/taillight/internal/postgres"
 )
 
 const (
@@ -108,11 +110,11 @@ type AuthStore interface {
 	ListUsers(ctx context.Context) ([]model.User, error)
 	SetUserActive(ctx context.Context, id [16]byte, active bool) error
 	UpdatePassword(ctx context.Context, id [16]byte, passwordHash string) error
-	CreateSession(ctx context.Context, tokenHash string, userID [16]byte, expiresAt time.Time, ip, userAgent string) error
+	CreateSession(ctx context.Context, tokenHash string, user model.User, expiresAt time.Time, ip, userAgent string) error
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteUserSessions(ctx context.Context, userID [16]byte) error
 	PruneUserSessions(ctx context.Context, userID [16]byte, keep int) error
-	CreateAPIKey(ctx context.Context, userID [16]byte, name, keyHash, keyPrefix string, scopes []string, expiresAt *time.Time) (model.APIKeyRow, error)
+	CreateAPIKey(ctx context.Context, user model.User, name, keyHash, keyPrefix string, scopes []string, expiresAt *time.Time) (model.APIKeyRow, error)
 	ListAllAPIKeys(ctx context.Context) ([]model.APIKeyRow, error)
 	RevokeAPIKey(ctx context.Context, id [16]byte) error
 	GetAPIKeyByID(ctx context.Context, id [16]byte) (model.APIKeyRow, error)
@@ -248,6 +250,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			attrs = append(attrs, "auth_source", denied.AuthSource)
 		}
 		logger.Warn("login failed: "+denied.Reason, attrs...)
+		if errors.Is(err, auth.ErrDirectoryDown) {
+			writeError(w, http.StatusServiceUnavailable, "directory_unavailable", "the login directory is not answering, only local accounts can log in")
+			return
+		}
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
@@ -257,7 +263,13 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.establishSession(w, r, user); err != nil {
+	err = h.establishSession(w, r, user)
+	if errors.Is(err, postgres.ErrHolderChanged) {
+		logger.Warn("login failed: account changed holder", "username", req.Username, "ip", ip)
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+		return
+	}
+	if err != nil {
 		logger.Error("login: establish session", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "login failed")
 		return
@@ -296,7 +308,7 @@ func (h *AuthHandler) establishSession(w http.ResponseWriter, r *http.Request, u
 	expiresAt := time.Now().Add(lifetime)
 	ip := middleware.GetClientIP(r.Context())
 
-	if err := h.store.CreateSession(r.Context(), tokenHash, user.ID.Bytes, expiresAt, ip, r.UserAgent()); err != nil {
+	if err := h.store.CreateSession(r.Context(), tokenHash, user, expiresAt, ip, r.UserAgent()); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
 
@@ -528,7 +540,12 @@ func (h *AuthHandler) CreateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	keyRow, err := h.store.CreateAPIKey(r.Context(), user.ID.Bytes, req.Name, hash, prefix, req.Scopes, expiresAt)
+	keyRow, err := h.store.CreateAPIKey(r.Context(), *user, req.Name, hash, prefix, req.Scopes, expiresAt)
+	if errors.Is(err, postgres.ErrHolderChanged) {
+		LoggerFromContext(r.Context()).Warn("create key: account changed holder", "username", user.Username)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "not authenticated")
+		return
+	}
 	if err != nil {
 		LoggerFromContext(r.Context()).Error("create key: store", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to create key")
@@ -576,8 +593,13 @@ func (h *AuthHandler) RevokeKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key, err := h.store.GetAPIKeyByID(r.Context(), id)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "key not found")
+		return
+	}
+	if err != nil {
+		LoggerFromContext(r.Context()).Error("revoke key: get key", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to revoke key")
 		return
 	}
 	// Another user's key needs the caller's admin grant, which an API key
@@ -727,6 +749,8 @@ func (h *AuthHandler) SetUserActive(w http.ResponseWriter, r *http.Request) {
 	if !req.Active {
 		if err := h.store.DeleteUserSessions(r.Context(), id); err != nil {
 			LoggerFromContext(r.Context()).Error("delete user sessions on deactivate", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "user deactivated, but their sessions could not be ended: try again")
+			return
 		}
 	}
 
@@ -817,6 +841,8 @@ func (h *AuthHandler) UpdateUserPassword(w http.ResponseWriter, r *http.Request)
 	// Invalidate all existing sessions for the target user.
 	if err := h.store.DeleteUserSessions(r.Context(), id); err != nil {
 		LoggerFromContext(r.Context()).Error("delete user sessions on password change", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "password changed, but the user's sessions could not be ended: try again")
+		return
 	}
 
 	writeJSON(w, map[string]string{"status": "ok"})

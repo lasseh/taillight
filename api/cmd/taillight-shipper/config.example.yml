@@ -26,8 +26,13 @@ batch_size: 100
 # Flush at least this often (Go duration string).
 flush_period: 1s
 
-# Buffered channel capacity per handler.
+# Lines held per input while requests are in flight. When it is full the
+# shipper stops reading until there is room.
 buffer_size: 1024
+
+# Lowest level to ship: debug, info, warn, error or fatal (default: debug).
+# A plain-text line counts as info.
+# min_level: debug
 
 # Skip TLS certificate verification (for self-signed certs).
 # tls_skip_verify: false

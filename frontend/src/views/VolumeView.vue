@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VisXYContainer, VisLine, VisAxis, VisCrosshair, VisTooltip } from '@unovis/vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
@@ -10,6 +10,7 @@ import { useAppLogVolumeStore } from '@/stores/applog-volume'
 import { useRsyslogStatsStore } from '@/stores/rsyslog-stats'
 import { useTaillightMetricsStore } from '@/stores/taillight-metrics'
 import { useTheme } from '@/composables/useTheme'
+import { formatDateTime } from '@/lib/format'
 import type { SimplePoint } from '@/types/chart'
 
 const route = useRoute()
@@ -44,40 +45,21 @@ const volumePresets: { label: string; range: string; interval: string }[] = [
   { label: '30d', range: '30d', interval: '6h' },
 ]
 
-const rsyslogPresets: { label: string; range: string; interval: string }[] = [
+// The rsyslog and taillight tabs go back 7 days at most.
+const statsPresets: { label: string; range: string; interval: string }[] = [
   { label: '1h', range: '1h', interval: '1m' },
   { label: '6h', range: '6h', interval: '5m' },
   { label: '24h', range: '24h', interval: '15m' },
   { label: '7d', range: '7d', interval: '1h' },
 ]
 
-const taillightPresets: { label: string; range: string; interval: string }[] = [
-  { label: '1h', range: '1h', interval: '1m' },
-  { label: '6h', range: '6h', interval: '5m' },
-  { label: '24h', range: '24h', interval: '15m' },
-  { label: '7d', range: '7d', interval: '1h' },
-]
+const presetsFor = (tab: Tab) =>
+  tab === 'rsyslog' || tab === 'taillight' ? statsPresets : volumePresets
 
-/** Resolve the best interval for a given range, respecting tab-specific presets. */
-function rangeToInterval(range: string): string {
-  for (const p of volumePresets) {
-    if (p.range === range) return p.interval
-  }
-  for (const p of rsyslogPresets) {
-    if (p.range === range) return p.interval
-  }
-  return '15m'
-}
-
-// Shared range/interval across all tabs
+// Shared range across all tabs
 const selectedRange = ref((route.query.range as string) || '24h')
-const selectedInterval = ref(rangeToInterval(selectedRange.value))
 
-const activePresets = computed(() => {
-  if (activeTab.value === 'rsyslog') return rsyslogPresets
-  if (activeTab.value === 'taillight') return taillightPresets
-  return volumePresets
-})
+const activePresets = computed(() => presetsFor(activeTab.value))
 
 const intervalMs: Record<string, number> = {
   '1m': 60_000,
@@ -88,77 +70,35 @@ const intervalMs: Record<string, number> = {
   '6h': 21_600_000,
 }
 
-const dataStep = computed(() => intervalMs[selectedInterval.value] ?? 60_000)
-
+const stores = {
+  netlog: netlogVolume,
+  srvlog: srvlogVolume,
+  applog: applogVolume,
+  rsyslog: rsyslogStats,
+  taillight: taillightMetrics,
+}
+const activeStore = computed(() => stores[activeTab.value])
+const dataStep = computed(() => intervalMs[activeStore.value.interval] ?? 60_000)
 const activeRange = computed(() => selectedRange.value)
-const activeLoading = computed(() => {
-  if (activeTab.value === 'taillight') return taillightMetrics.loading
-  if (activeTab.value === 'rsyslog') return rsyslogStats.loading
-  if (activeTab.value === 'applog') return applogVolume.loading
-  if (activeTab.value === 'netlog') return netlogVolume.loading
-  return srvlogVolume.loading
-})
-const activeError = computed(() => {
-  if (activeTab.value === 'taillight') return taillightMetrics.error
-  if (activeTab.value === 'rsyslog') return rsyslogStats.error
-  if (activeTab.value === 'applog') return applogVolume.error
-  if (activeTab.value === 'netlog') return netlogVolume.error
-  return srvlogVolume.error
-})
+const activeLoading = computed(() => activeStore.value.loading)
+const activeError = computed(() => activeStore.value.error)
 
-/** Sync a store to the shared range (using the appropriate interval for its preset set). */
-function syncStore(tab: Tab) {
-  const r = selectedRange.value
-  const i = selectedInterval.value
-  // rsyslog/taillight cap at 7d; clamp to their max if needed
-  const rsI = rsyslogPresets.find((p) => p.range === r)?.interval
-  const tlI = taillightPresets.find((p) => p.range === r)?.interval
-
-  if (tab === 'netlog') netlogVolume.setPreset(r, i)
-  else if (tab === 'srvlog') srvlogVolume.setPreset(r, i)
-  else if (tab === 'applog') applogVolume.setPreset(r, i)
-  else if (tab === 'rsyslog' && rsI) rsyslogStats.setPreset(r, rsI)
-  else if (tab === 'taillight' && tlI) taillightMetrics.setPreset(r, tlI)
+/** Load or refresh the open tab. A tab without the shared range keeps its own. */
+function loadActive() {
+  const store = activeStore.value
+  const preset = activePresets.value.find((p) => p.range === selectedRange.value)
+  store.setPreset(preset?.range ?? store.range, preset?.interval ?? store.interval)
 }
 
 function switchTab(tab: Tab) {
   activeTab.value = tab
   router.replace({ query: { ...route.query, tab, range: selectedRange.value } })
-  // Ensure the tab's store has data at the current range
-  if (
-    tab === 'netlog' &&
-    (netlogVolume.buckets?.length === 0 || netlogVolume.range !== selectedRange.value)
-  ) {
-    syncStore('netlog')
-  } else if (
-    tab === 'srvlog' &&
-    (srvlogVolume.buckets?.length === 0 || srvlogVolume.range !== selectedRange.value)
-  ) {
-    syncStore('srvlog')
-  } else if (
-    tab === 'applog' &&
-    (applogVolume.buckets?.length === 0 || applogVolume.range !== selectedRange.value)
-  ) {
-    syncStore('applog')
-  } else if (
-    tab === 'rsyslog' &&
-    (!rsyslogStats.summary || rsyslogStats.range !== selectedRange.value)
-  ) {
-    if (rsyslogPresets.some((p) => p.range === selectedRange.value)) syncStore('rsyslog')
-    else rsyslogStats.startRefresh()
-  } else if (
-    tab === 'taillight' &&
-    (!taillightMetrics.summary || taillightMetrics.range !== selectedRange.value)
-  ) {
-    if (taillightPresets.some((p) => p.range === selectedRange.value)) syncStore('taillight')
-    else taillightMetrics.startRefresh()
-  }
+  loadActive()
 }
 
-function selectPreset(range: string, interval: string) {
+function selectPreset(range: string) {
   selectedRange.value = range
-  selectedInterval.value = interval
-  syncStore(activeTab.value)
+  loadActive()
   router.replace({ query: { ...route.query, range } })
 }
 
@@ -232,24 +172,12 @@ function rsQueueTooltip(d: SimplePoint) {
 
 // --- Taillight merged line chart data ---
 
-type TlDualRecord = { x: number; srvlog: number; applog: number }
+type TlFeedRecord = { x: number; srvlog: number; netlog: number; applog: number }
 type TlPoolRecord = { x: number; active: number; idle: number; total: number }
 
-const tlEventsData = computed<TlDualRecord[]>(() => {
-  const m = mergeTwoLines(
-    taillightMetrics.eventsBroadcastLine,
-    taillightMetrics.applogBroadcastLine,
-  )
-  return [...m.entries()]
-    .map(([x, [srvlog, applog]]) => ({ x, srvlog, applog }))
-    .sort((a, b) => a.x - b.x)
-})
-
-type TlSseRecord = { x: number; srvlog: number; netlog: number; applog: number }
-
-const tlSseData = computed<TlSseRecord[]>(() => {
-  const m = new Map<number, TlSseRecord>()
-  const at = (x: number): TlSseRecord => {
+function mergeFeeds(srvlog: SimplePoint[], netlog: SimplePoint[], applog: SimplePoint[]) {
+  const m = new Map<number, TlFeedRecord>()
+  const at = (x: number): TlFeedRecord => {
     let e = m.get(x)
     if (!e) {
       e = { x, srvlog: 0, netlog: 0, applog: 0 }
@@ -257,11 +185,27 @@ const tlSseData = computed<TlSseRecord[]>(() => {
     }
     return e
   }
-  for (const p of taillightMetrics.sseClientsSrvlogLine) at(p.x).srvlog = p.y
-  for (const p of taillightMetrics.sseClientsNetlogLine) at(p.x).netlog = p.y
-  for (const p of taillightMetrics.sseClientsApplogLine) at(p.x).applog = p.y
+  for (const p of srvlog) at(p.x).srvlog = p.y
+  for (const p of netlog) at(p.x).netlog = p.y
+  for (const p of applog) at(p.x).applog = p.y
   return [...m.values()].sort((a, b) => a.x - b.x)
-})
+}
+
+const tlEventsData = computed(() =>
+  mergeFeeds(
+    taillightMetrics.eventsBroadcastLine,
+    taillightMetrics.netlogBroadcastLine,
+    taillightMetrics.applogBroadcastLine,
+  ),
+)
+
+const tlSseData = computed(() =>
+  mergeFeeds(
+    taillightMetrics.sseClientsSrvlogLine,
+    taillightMetrics.sseClientsNetlogLine,
+    taillightMetrics.sseClientsApplogLine,
+  ),
+)
 
 const tlPoolData = computed<TlPoolRecord[]>(() => {
   const active = taillightMetrics.dbPoolActiveLine
@@ -282,27 +226,21 @@ const tlPoolData = computed<TlPoolRecord[]>(() => {
   return [...m.values()].sort((a, b) => a.x - b.x)
 })
 
-const tlDualX = (d: TlDualRecord) => d.x
-const tlSrvlogY = (d: TlDualRecord) => d.srvlog
-const tlApplogY = (d: TlDualRecord) => d.applog
-const tlSseX = (d: TlSseRecord) => d.x
-const tlSseSrvlogY = (d: TlSseRecord) => d.srvlog
-const tlSseNetlogY = (d: TlSseRecord) => d.netlog
-const tlSseApplogY = (d: TlSseRecord) => d.applog
+const tlFeedX = (d: TlFeedRecord) => d.x
+const tlSrvlogY = (d: TlFeedRecord) => d.srvlog
+const tlNetlogY = (d: TlFeedRecord) => d.netlog
+const tlApplogY = (d: TlFeedRecord) => d.applog
+// Events not sent to slow browsers, all feeds.
+const tlDropped = computed(() => {
+  const s = taillightMetrics.summary
+  return s ? s.events_dropped + s.netlog_events_dropped + s.applog_events_dropped : 0
+})
 const tlPoolX = (d: TlPoolRecord) => d.x
 const tlActiveY = (d: TlPoolRecord) => d.active
 const tlIdleY = (d: TlPoolRecord) => d.idle
 const tlTotalY = (d: TlPoolRecord) => d.total
 
-function tlEventsTooltip(d: TlDualRecord) {
-  return `<div style="font-family:var(--font-mono);font-size:11px;padding:4px 8px">
-    <div style="color:var(--color-t-fg-dark)">${formatHoverTime(d.x)}</div>
-    <div><span style="color:${accentColors.value[0]}">●</span> Srvlog: <b>${d.srvlog.toFixed(1)}</b></div>
-    <div><span style="color:${accentColors.value[1]}">●</span> Applog: <b>${d.applog.toFixed(1)}</b></div>
-  </div>`
-}
-
-function tlSseTooltip(d: TlSseRecord) {
+function tlFeedTooltip(d: TlFeedRecord) {
   return `<div style="font-family:var(--font-mono);font-size:11px;padding:4px 8px">
     <div style="color:var(--color-t-fg-dark)">${formatHoverTime(d.x)}</div>
     <div><span style="color:${accentColors.value[0]}">●</span> Srvlog: <b>${d.srvlog}</b></div>
@@ -370,40 +308,20 @@ const xTickFormat = (v: number) => {
 // Shown as an overlay on rsyslog tiles while a refetch is in flight.
 const rsyslogTileLoading = computed(() => activeTab.value === 'rsyslog' && rsyslogStats.loading)
 
-// Flip the taillight poll rate based on tab visibility so SSE client counts
-// refresh quickly when the tab is active and relax back to 60s otherwise.
-watch(
-  activeTab,
-  (tab) => {
-    if (tab === 'taillight') taillightMetrics.activate()
-    else taillightMetrics.deactivate()
-  },
-  { immediate: true },
-)
+// Rsyslog reports every minute. Saying "all ok" needs a recent report.
+const RSYSLOG_STALE_MS = 3 * 60_000
+const rsyslogStale = computed(() => {
+  const at = rsyslogStats.summary?.latest_at
+  return !!at && Date.now() - new Date(at).getTime() > RSYSLOG_STALE_MS
+})
 
+const REFRESH_INTERVAL = 30_000
+let refreshTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
-  // Sync the active tab's store to the shared range and fetch
-  if (activeTab.value === 'rsyslog') {
-    if (rsyslogPresets.some((p) => p.range === selectedRange.value)) syncStore('rsyslog')
-    rsyslogStats.startRefresh()
-  } else if (activeTab.value === 'taillight') {
-    if (taillightPresets.some((p) => p.range === selectedRange.value)) syncStore('taillight')
-    taillightMetrics.startRefresh()
-  } else {
-    syncStore(activeTab.value)
-  }
+  loadActive()
+  refreshTimer = setInterval(loadActive, REFRESH_INTERVAL)
 })
-
-onBeforeUnmount(() => {
-  // Always drop back to the idle interval so leaving the dashboard doesn't
-  // leave a 5s poll running for the taillight store.
-  taillightMetrics.deactivate()
-})
-
-onUnmounted(() => {
-  rsyslogStats.stopRefresh()
-  taillightMetrics.stopRefresh()
-})
+onUnmounted(() => clearInterval(refreshTimer))
 </script>
 
 <template>
@@ -480,7 +398,7 @@ onUnmounted(() => {
             ? 'bg-t-bg-highlight text-t-purple'
             : 'text-t-fg-dark hover:text-t-fg'
         "
-        @click="selectPreset(p.range, p.interval)"
+        @click="selectPreset(p.range)"
       >
         {{ p.label }}
       </button>
@@ -531,7 +449,7 @@ onUnmounted(() => {
     <template v-if="activeTab === 'rsyslog'">
       <!-- KPI Cards -->
       <div class="relative">
-        <div v-if="rsyslogStats.summary" class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div v-if="rsyslogStats.summary?.latest_at" class="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <div class="bg-t-bg-dark border-t-border rounded border p-3">
             <div class="text-t-fg-dark text-[10px] font-semibold uppercase tracking-wider">
               Ingest Rate
@@ -570,7 +488,13 @@ onUnmounted(() => {
               <div class="text-t-fg-dark text-[10px] font-semibold uppercase tracking-wider">
                 Output Health
               </div>
-              <div class="text-t-green mt-1 text-xl font-bold">all ok</div>
+              <template v-if="rsyslogStale">
+                <div class="text-t-red mt-1 text-xl font-bold">no data</div>
+                <div class="text-t-fg-dark text-xs">
+                  since {{ formatDateTime(rsyslogStats.summary.latest_at) }}
+                </div>
+              </template>
+              <div v-else class="text-t-green mt-1 text-xl font-bold">all ok</div>
             </template>
           </div>
           <div class="bg-t-bg-dark border-t-border rounded border p-3">
@@ -631,7 +555,7 @@ onUnmounted(() => {
             />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="rsMessagesTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="rsMessagesTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>
@@ -674,7 +598,7 @@ onUnmounted(() => {
             <VisLine :x="lineX" :y="lineY" :color="accentColors[2]" :curveType="'monotoneX'" />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="rsQueueTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="rsQueueTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>
@@ -795,11 +719,9 @@ onUnmounted(() => {
           </div>
           <div class="text-t-fg-dark text-xs">
             broadcast/min
-            <template v-if="taillightMetrics.summary.events_dropped > 0">
+            <template v-if="tlDropped > 0">
               &middot;
-              <span class="text-t-red"
-                >{{ formatCount(taillightMetrics.summary.events_dropped) }} dropped</span
-              >
+              <span class="text-t-red">{{ formatCount(tlDropped) }} dropped</span>
             </template>
           </div>
         </div>
@@ -826,7 +748,7 @@ onUnmounted(() => {
       <div
         v-if="
           taillightMetrics.summary &&
-          (taillightMetrics.summary.events_dropped > 0 ||
+          (tlDropped > 0 ||
             taillightMetrics.summary.applog_ingest_errors > 0 ||
             taillightMetrics.summary.listener_reconnects > 0)
         "
@@ -839,6 +761,10 @@ onUnmounted(() => {
           <span v-if="taillightMetrics.summary.events_dropped > 0" class="text-t-yellow">
             {{ formatCount(taillightMetrics.summary.events_dropped) }} srvlog events dropped (slow
             SSE clients)
+          </span>
+          <span v-if="taillightMetrics.summary.netlog_events_dropped > 0" class="text-t-yellow">
+            {{ formatCount(taillightMetrics.summary.netlog_events_dropped) }} netlog events dropped
+            (slow SSE clients)
           </span>
           <span v-if="taillightMetrics.summary.applog_events_dropped > 0" class="text-t-yellow">
             {{ formatCount(taillightMetrics.summary.applog_events_dropped) }} applog events dropped
@@ -866,14 +792,21 @@ onUnmounted(() => {
             :padding="{ top: 8, right: 8 }"
           >
             <VisLine
-              :x="tlDualX"
+              :x="tlFeedX"
               :y="tlSrvlogY"
               :color="accentColors[0]"
               :curveType="'monotoneX'"
               :lineWidth="2"
             />
             <VisLine
-              :x="tlDualX"
+              :x="tlFeedX"
+              :y="tlNetlogY"
+              :color="accentColors[2]"
+              :curveType="'monotoneX'"
+              :lineWidth="2"
+            />
+            <VisLine
+              :x="tlFeedX"
               :y="tlApplogY"
               :color="accentColors[1]"
               :curveType="'monotoneX'"
@@ -881,7 +814,7 @@ onUnmounted(() => {
             />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="tlEventsTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="tlFeedTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>
@@ -892,6 +825,13 @@ onUnmounted(() => {
               :style="{ backgroundColor: accentColors[0] }"
             />
             <span class="text-t-fg-dark">Srvlog Broadcast</span>
+          </span>
+          <span class="flex items-center gap-1 text-xs">
+            <span
+              class="inline-block h-2.5 w-2.5 rounded-sm"
+              :style="{ backgroundColor: accentColors[2] }"
+            />
+            <span class="text-t-fg-dark">Netlog Broadcast</span>
           </span>
           <span class="flex items-center gap-1 text-xs">
             <span
@@ -916,29 +856,29 @@ onUnmounted(() => {
             :padding="{ top: 8, right: 8 }"
           >
             <VisLine
-              :x="tlSseX"
-              :y="tlSseSrvlogY"
+              :x="tlFeedX"
+              :y="tlSrvlogY"
               :color="accentColors[0]"
               :curveType="'monotoneX'"
               :lineWidth="2"
             />
             <VisLine
-              :x="tlSseX"
-              :y="tlSseNetlogY"
+              :x="tlFeedX"
+              :y="tlNetlogY"
               :color="accentColors[2]"
               :curveType="'monotoneX'"
               :lineWidth="2"
             />
             <VisLine
-              :x="tlSseX"
-              :y="tlSseApplogY"
+              :x="tlFeedX"
+              :y="tlApplogY"
               :color="accentColors[1]"
               :curveType="'monotoneX'"
               :lineWidth="2"
             />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="tlSseTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="tlFeedTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>
@@ -989,7 +929,7 @@ onUnmounted(() => {
             <VisLine :x="tlPoolX" :y="tlTotalY" :color="accentColors[2]" :curveType="'monotoneX'" />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="tlPoolTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="tlPoolTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>

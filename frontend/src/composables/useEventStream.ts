@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { checkSession } from '@/lib/api'
 import { config } from '@/lib/config'
 
 const INITIAL_BACKOFF = 1000
@@ -59,7 +60,7 @@ export function createEventStream<T>(path: string, eventName: string) {
     const connectUrl = lastEventId
       ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}lastEventId=${encodeURIComponent(lastEventId)}`
       : baseUrl
-    es = new EventSource(connectUrl)
+    es = new EventSource(connectUrl, { withCredentials: true })
 
     es.addEventListener(eventName, (e: MessageEvent) => {
       lastEventAt = Date.now()
@@ -102,6 +103,9 @@ export function createEventStream<T>(path: string, eventName: string) {
     }
 
     es.onerror = () => {
+      // Closed by the browser itself: the server answered with an error, which
+      // is how an ended session shows. Read it before teardown closes it too.
+      if (es?.readyState === EventSource.CLOSED) checkSession().catch(() => {})
       connected.value = false
       teardown()
       scheduleRetry()

@@ -41,16 +41,16 @@ handler.shutdown()
 The Taillight ingest API enforces per-request limits; the handler covers the
 ones it can so a single oversized entry never sinks a whole batch:
 
-- **`service` is required** — an empty service raises `ValueError` at
-  construction, since every shipped entry would be rejected by the server.
-- **`host` is required** — it defaults to `socket.gethostname()`; if no host
-  is passed and that returns an empty string, construction raises
-  `ValueError` for the same reason.
+- **`service` and `host` are required** — `host` defaults to
+  `socket.gethostname()`. If either is empty or too long, or `endpoint` is not
+  an http(s) URL, construction raises `ValueError`.
 - **Messages are capped at 64 KB** — longer messages are truncated
   client-side (marked with `…[truncated]`) instead of the server rejecting
   the batch.
-- **Batches are capped at 1000 entries per request** — keep `batch_size` at
-  or below 1000 (the default is 100).
+- **Attrs are capped at 64 KB** — larger ones are replaced by
+  `_attrs_dropped_bytes`. A traceback is kept, cut to its last 32 KB.
+- **Batches are capped at 1000 entries per request** — a larger `batch_size`
+  is lowered to 1000 (the default is 100).
 
 ## Documentation
 

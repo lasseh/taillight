@@ -7,8 +7,13 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	dto "github.com/prometheus/client_model/go"
+
+	"github.com/lasseh/taillight/internal/metrics"
 	"github.com/lasseh/taillight/internal/model"
 	"github.com/lasseh/taillight/internal/mute"
 )
@@ -20,6 +25,7 @@ type fakeFetcher struct {
 	netlog    model.NetlogEvent
 	srvlogErr error
 	netlogErr error
+	srvFaults int // srvlogErr ends after this many calls; 0 = never
 	srvCalls  int
 	netCalls  int
 	srvAt     []time.Time
@@ -28,7 +34,7 @@ type fakeFetcher struct {
 
 func (f *fakeFetcher) GetSrvlog(_ context.Context, id int64) (model.SrvlogEvent, error) {
 	f.srvCalls++
-	if f.srvlogErr != nil {
+	if f.srvlogErr != nil && (f.srvFaults == 0 || f.srvCalls <= f.srvFaults) {
 		return model.SrvlogEvent{}, f.srvlogErr
 	}
 	f.srvlog.ID = id
@@ -138,16 +144,61 @@ func TestDispatch_FetchBoundedByReceivedAt(t *testing.T) {
 	}
 }
 
-func TestDispatch_FetchErrorIsSwallowed(t *testing.T) {
-	f := &fakeFetcher{srvlogErr: errors.New("db down")}
-	Dispatch(context.Background(), Notification{Channel: ChannelSrvlog, ID: 1}, f, nil, Sinks{
-		BroadcastSrvlog: func(model.SrvlogEvent) { t.Fatal("sink must not fire on fetch error") },
-		NotifySrvlog:    func(model.SrvlogEvent) { t.Fatal("notify must not fire on fetch error") },
-	}, discard(), time.Second)
-	if f.srvCalls != 1 {
-		t.Fatalf("GetSrvlog calls = %d, want 1", f.srvCalls)
+func fetchFailures(t *testing.T) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := metrics.EventFetchFailuresTotal.WithLabelValues(ChannelSrvlog).Write(&m); err != nil {
+		t.Fatalf("read counter: %v", err)
 	}
-	// No panic, no sink call — the worker loop survives a bad row.
+	return m.GetCounter().GetValue()
+}
+
+// A row is loaded again after a database fault, given up on after the last
+// retry, and not retried when it is gone or the server is stopping. Dispatch
+// returns in every case, so the worker loop survives a bad row.
+func TestDispatch_FetchErrors(t *testing.T) {
+	fault := errors.New("db down")
+	tests := []struct {
+		name      string
+		err       error
+		faults    int // see fakeFetcher.srvFaults
+		cancelled bool
+		wantCalls int
+		wantFired bool
+		wantCount float64 // given up on and counted
+	}{
+		{"fault ends", fault, 2, false, 3, true, 0},
+		{"fault stays", fault, 0, false, 1 + len(fetchRetryDelays), false, 1},
+		{"row gone", pgx.ErrNoRows, 0, false, 1, false, 1},
+		{"server stopping", fault, 0, true, 1, false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				before := fetchFailures(t)
+				f := &fakeFetcher{srvlogErr: tt.err, srvFaults: tt.faults}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tt.cancelled {
+					cancel()
+				}
+				var broadcast, notified int
+				Dispatch(ctx, Notification{Channel: ChannelSrvlog, ID: 1}, f, nil, Sinks{
+					BroadcastSrvlog: func(model.SrvlogEvent) { broadcast++ },
+					NotifySrvlog:    func(model.SrvlogEvent) { notified++ },
+				}, discard(), time.Second)
+				if f.srvCalls != tt.wantCalls {
+					t.Errorf("GetSrvlog calls = %d, want %d", f.srvCalls, tt.wantCalls)
+				}
+				if fired := broadcast == 1 && notified == 1; fired != tt.wantFired {
+					t.Errorf("broadcast %d, notified %d, want fired = %v", broadcast, notified, tt.wantFired)
+				}
+				if got := fetchFailures(t) - before; got != tt.wantCount {
+					t.Errorf("counted %v failures, want %v", got, tt.wantCount)
+				}
+			})
+		})
+	}
 }
 
 func TestDispatch_UnknownChannelIgnored(t *testing.T) {

@@ -50,7 +50,7 @@ func TestSendWithRetry_PayloadRejectionLeavesBreakerClosed(t *testing.T) {
 
 	const rejected = 5
 	for range rejected {
-		e.sendWithRetry(context.Background(), rule, ch, payload)
+		e.sendWithRetry(context.Background(), rule, ch, payload) //nolint:errcheck // the log entries are asserted
 	}
 
 	if got := backend.attempts.Load(); got != rejected {
@@ -71,7 +71,7 @@ func TestSendWithRetry_PayloadRejectionLeavesBreakerClosed(t *testing.T) {
 
 	// A genuine alert on the same channel is delivered.
 	backend.accept.Store(true)
-	e.sendWithRetry(context.Background(), rule, ch, Payload{Kind: EventKindNetlog, RuleName: rule.Name, EventCount: 1})
+	e.sendWithRetry(context.Background(), rule, ch, Payload{Kind: EventKindNetlog, RuleName: rule.Name, EventCount: 1}) //nolint:errcheck // the log entries are asserted
 
 	entries = store.snapshot()
 	if last := entries[len(entries)-1]; last.Status != statusSent {

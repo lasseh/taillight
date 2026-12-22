@@ -1,4 +1,4 @@
-FROM node:24-alpine AS build
+FROM node:lts-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -20,5 +20,11 @@ COPY docker-entrypoint.sh /docker-entrypoint.d/40-inject-config.sh
 # vars are substituted, so nginx's own $host, $api_backend etc. pass through.
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
 COPY nginx.conf /etc/nginx/templates/default.conf.template
+
+# The base image lags Alpine's security fixes. Below the build output, so a
+# cached layer is not reused for a new version.
+USER root
+RUN apk upgrade --no-cache
+USER 101
 
 EXPOSE 8080

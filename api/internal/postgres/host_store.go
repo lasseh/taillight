@@ -50,7 +50,7 @@ func (s *Store) ListHosts(ctx context.Context, q model.HostQuery) (model.HostPag
 
 	// Send the 3 detail queries in a single round-trip.
 	batch := &pgx.Batch{}
-	batch.Queue(hostSeverityQuery, since, names)
+	batch.Queue(hostSeverityQuery, since, prevStart, names)
 	batch.Queue(hostHourlyQuery, sparkSince, names)
 	batch.Queue(hostTopErrorsQuery, msgSince, topErrorsPerHost, names)
 
@@ -94,26 +94,31 @@ func (s *Store) ListHosts(ctx context.Context, q model.HostQuery) (model.HostPag
 	return model.HostPage{Hosts: entries, Total: total}, nil
 }
 
-// hostIndexCTE ranks every host seen in the current period ($1) of the
-// srvlog and netlog hourly aggregates. prev covers the previous period ($2 up
-// to $1) for the trend; seen takes the precise last-seen time from raw events,
-// since the aggregates' MAX(bucket) is hour-aligned. A host whose error share
-// is above 3% is critical, one with any errors a warning.
-const hostIndexCTE = `WITH cur AS (
+var (
+	srvlogHostCounts = eventCounts("srvlog_summary_hourly", "srvlog_events", "hostname, severity")
+	netlogHostCounts = eventCounts("netlog_summary_hourly", "netlog_events", "hostname, severity")
+)
+
+// hostIndexCTE ranks every host seen in the current period ($1) of the srvlog
+// and netlog feeds. prev covers the previous period ($2 up to $1) for the
+// trend; seen takes the precise last-seen time from raw events, since most
+// buckets are hour-aligned. A host whose error share is above 3% is critical,
+// one with any errors a warning.
+var hostIndexCTE = `WITH cur AS (
     SELECT hostname, 'srvlog' AS feed, SUM(cnt) AS total,
            SUM(cnt) FILTER (WHERE severity <= 3) AS errors, MAX(bucket) AS last_bucket
-    FROM srvlog_summary_hourly WHERE bucket >= $1
+    FROM ` + srvlogHostCounts + ` WHERE bucket >= $1
     GROUP BY hostname
     UNION ALL
     SELECT hostname, 'netlog' AS feed, SUM(cnt) AS total,
            SUM(cnt) FILTER (WHERE severity <= 3) AS errors, MAX(bucket) AS last_bucket
-    FROM netlog_summary_hourly WHERE bucket >= $1
+    FROM ` + netlogHostCounts + ` WHERE bucket >= $1
     GROUP BY hostname
 ), prev AS (
     SELECT hostname, SUM(cnt)::bigint AS prev_total FROM (
-        SELECT hostname, cnt FROM srvlog_summary_hourly WHERE bucket >= $2 AND bucket < $1
+        SELECT hostname, cnt FROM ` + srvlogHostCounts + ` WHERE bucket >= $2 AND bucket < $1
         UNION ALL
-        SELECT hostname, cnt FROM netlog_summary_hourly WHERE bucket >= $2 AND bucket < $1
+        SELECT hostname, cnt FROM ` + netlogHostCounts + ` WHERE bucket >= $2 AND bucket < $1
     ) p
     GROUP BY hostname
 ), seen AS (
@@ -223,13 +228,13 @@ ORDER BY %s`, strings.Join(where, " AND "), order, len(args)-1, len(args), order
 }
 
 // hostSeverityQuery is the per-host severity breakdown (current period) for
-// the hosts in $2.
-const hostSeverityQuery = `SELECT hostname, severity, SUM(cnt)::bigint AS cnt FROM (
-    SELECT hostname, severity, cnt FROM srvlog_summary_hourly
-    WHERE bucket >= $1 AND hostname = ANY($2)
+// the hosts in $3.
+var hostSeverityQuery = `SELECT hostname, severity, SUM(cnt)::bigint AS cnt FROM (
+    SELECT hostname, severity, cnt FROM ` + srvlogHostCounts + `
+    WHERE bucket >= $1 AND hostname = ANY($3)
     UNION ALL
-    SELECT hostname, severity, cnt FROM netlog_summary_hourly
-    WHERE bucket >= $1 AND hostname = ANY($2)
+    SELECT hostname, severity, cnt FROM ` + netlogHostCounts + `
+    WHERE bucket >= $1 AND hostname = ANY($3)
 ) c
 GROUP BY hostname, severity
 ORDER BY hostname, severity`

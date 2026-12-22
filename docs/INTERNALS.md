@@ -153,22 +153,20 @@ func (b *Broker[E, F]) Broadcast(event E) {
         if !sub.filter.Matches(event) {
             continue                    // skip non-matching clients
         }
-        if sub.queued.Add(size) > b.byteBudget {
-            sub.queued.Add(-size)       // backlog too large: evict below
-            b.metrics.OnDrop()
-            evict = append(evict, sub)
-            continue
+        if sub.queued.Add(size) <= b.byteBudget {
+            select {
+            case sub.ch <- msg:         // non-blocking send
+                continue
+            default:
+            }
         }
-        select {
-        case sub.ch <- msg:             // non-blocking send
-        default:
-            sub.queued.Add(-size)
-            b.metrics.OnDrop()          // slow client: drop, don't block
-        }
+        sub.queued.Add(-size)           // too far behind: evict below
+        b.metrics.OnDrop()
+        evict = append(evict, sub)
     }
     b.mu.RUnlock()
     for _, sub := range evict {
-        b.Unsubscribe(sub)              // needs the write lock
+        b.remove(sub)                   // needs the write lock
     }
 }
 ```
@@ -176,14 +174,14 @@ func (b *Broker[E, F]) Broadcast(event E) {
 Key details:
 - The event is JSON-marshaled once, then the same `[]byte` is shared across all subscriptions — SSE payloads therefore cannot drift from the REST payloads, which marshal the same model structs.
 - A read lock (`RLock`) is held during broadcast so subscribes/unsubscribes block but multiple broadcasts can proceed concurrently.
-- The send is non-blocking: if a client's 512-message buffer is full, the event is dropped and a metric is incremented. This prevents one slow client from blocking all others.
-- Each subscription counts the marshalled bytes queued on it: Broadcast adds them on send and the SSE handler releases them with `sub.Consumed(msg)` as it takes each event. A client whose backlog would pass 16 MiB is evicted instead of sent the event, so a client that reads slower than large events arrive cannot hold more than that in API heap. Eviction discards its queue and closes its channel, which ends the stream once the write in progress finishes; the client reconnects with `Last-Event-ID` and resumes from the backfill. Each subscription counts a shared event's full size, so the count is an upper bound on the heap its queue holds; the one event the handler is writing is not in it.
+- The send is non-blocking, so one slow client cannot block the others. A client whose 512-message buffer is full is evicted, a metric is incremented and one warning is logged.
+- Each subscription counts the marshalled bytes queued on it: Broadcast adds them on send and the SSE handler releases them with `sub.Consumed(msg)` as it takes each event. A client whose backlog would pass 16 MiB is evicted too, so a client that reads slower than large events arrive cannot hold more than that in API heap. Eviction discards its queue and closes its channel, which ends the stream once the write in progress finishes; the client reconnects with `Last-Event-ID` and resumes from the backfill. Each subscription counts a shared event's full size, so the count is an upper bound on the heap its queue holds; the one event the handler is writing is not in it.
 
 ### Limits and metrics
 
 | Constant | Value | Purpose |
 |----------|-------|---------|
-| `subscriptionBufferSize` | 512 | Per-client channel buffer |
+| `subscriptionBufferSize` | 512 | Per-client channel buffer; filling it evicts the client |
 | `subscriptionByteBudget` | 16 MiB | Per-client queued bytes; passing it evicts the client |
 | `maxSubscribers` | 1000 | Maximum concurrent SSE clients per broker |
 | `maxSubscribersPerClient` | 20 | Maximum connections per user/IP key |
@@ -221,9 +219,9 @@ PostgreSQL                        Go Listener                     ingestbridge w
 
 2. **Parse**: The ID is parsed to `int64` and the timestamp, when present, to `ReceivedAt`. Invalid payloads increment `taillight_listener_payload_parse_errors_total` and are skipped.
 
-3. **Track**: A per-channel `lastSeenID` (`srvlog_ingest` and `netlog_ingest` each have their own atomic) is updated for gap-fill on reconnection.
+3. **Track**: Per channel, the listener keeps the IDs it has sent, the highest of them and the first (the floor), for gap fill on reconnection. An ID that was already sent is skipped.
 
-4. **Dispatch**: A `Notification{Channel, ID, ReceivedAt}` is sent on the buffered channel. On the consumer side, `notification_workers` goroutines (default 4, started in `serve.go:startBackgroundWorkers`) call `ingestbridge.Dispatch` — the routing step extracted behind a small `EventFetcher` port so it is unit-testable without a database (`docs/adr/0001-listener-stays-postgres-bound.md`). Dispatch fetches the full row by ID and `received_at` (30s timeout; by ID alone when the payload had no timestamp), sets `muted_by` from the active mute rules, broadcasts it to the feed's broker, and hands it to the notification engine only when it is not muted. Matching `received_at` confines the fetch to the row's own chunk, so its cost does not grow with retained compressed history; the detail endpoints keep the ID-only lookup for events of any age.
+4. **Dispatch**: A `Notification{Channel, ID, ReceivedAt}` is sent on the buffered channel. On the consumer side, `notification_workers` goroutines (default 4, started in `serve.go:startBackgroundWorkers`) call `ingestbridge.Dispatch` — the routing step extracted behind a small `EventFetcher` port so it is unit-testable without a database (`docs/adr/0001-listener-stays-postgres-bound.md`). Dispatch fetches the full row by ID and `received_at` (30s timeout, retried after 1, 5 and 15 seconds on a database fault; by ID alone when the payload had no timestamp), sets `muted_by` from the active mute rules, broadcasts it to the feed's broker, and hands it to the notification engine only when it is not muted. Matching `received_at` confines the fetch to the row's own chunk, so its cost does not grow with retained compressed history; the detail endpoints keep the ID-only lookup for events of any age.
 
 ### Reconnection with gap fill
 
@@ -231,8 +229,10 @@ When the connection drops:
 
 1. The old connection is closed by the listen goroutine.
 2. `reconnect()` re-establishes the connection with exponential backoff (1s initial, 30s max) plus random jitter to avoid thundering herd. `taillight_listener_reconnects_total` is incremented per attempt.
-3. After reconnecting, `fillGap()` runs per channel: it queries the channel's table (`channelTable` maps `srvlog_ingest` → `srvlog_events`, `netlog_ingest` → `netlog_events`) for IDs greater than that channel's `lastSeenID` (up to 10,000) and pushes them, with each row's `received_at`, into the notification channel.
-4. A full page (exactly 10,000 rows) means the outage exceeded the cap — recovery was incomplete. This is surfaced distinctly via `taillight_listener_gap_fill_truncated_total` and a warning log rather than silently advancing.
+3. After reconnecting, `fillGap()` runs per channel: it queries the channel's table (`channelTable` maps `srvlog_ingest` → `srvlog_events`, `netlog_ingest` → `netlog_events`) page by page (10,000 rows each) and pushes the rows it has not sent yet, with each row's `received_at`, into the notification channel.
+4. The query starts 10,000 IDs below the highest ID sent (`gapFillLookBack`), because a row gets its ID at insert but is announced at commit: a slow transaction can commit an ID lower than one already sent. It never starts below the floor, since rows from before this process started would go out as new events and fire alerts.
+
+Three kinds of row stay unrecovered: one that commits more than 10,000 IDs late, one with an ID below the floor, and one stored while the API itself was down. All of them are in the database and show up when a page loads its history.
 
 ### Channel monitoring
 
@@ -415,7 +415,7 @@ To prevent timing-based username enumeration, a `DummyCheckPassword` function co
 
 Sessions of local accounts live 30 days (`sessionDuration`). LDAP and OIDC sessions live 12 hours (`externalSessionDuration`), so the user passes the directory again at least twice a day and access the directory withdraws ends within that time; the cookie's `Max-Age` matches. Migration 26 clamped LDAP and OIDC sessions issued before this lifetime existed. On login, the user's sessions are pruned to the 10 most recent (`maxSessionsPerUser`); a background job cleans expired sessions every 15 minutes.
 
-On authentication, the middleware extracts the cookie, hashes it, and looks up the session by hash. `last_seen_at` is updated through the `AuthStore` touch worker — a buffered channel (256 ops) drained by a dedicated goroutine — so the request path never blocks on the bookkeeping UPDATE. The worker is drained on shutdown (`authStore.Stop()`), after the HTTP server has finished in-flight requests.
+On authentication, the middleware extracts the cookie, hashes it, and looks up the session by hash. An API key's `last_used_at` is updated through the `AuthStore` touch worker — a buffered channel (256 ops) emptied by a dedicated goroutine — so the request path never blocks on the bookkeeping UPDATE. The worker is stopped on shutdown (`authStore.Stop()`), after the HTTP server has finished in-flight requests.
 
 ### API keys
 
@@ -440,7 +440,7 @@ func GenerateAPIKey() (fullKey, hash, prefix string, err error) {
 
 The full key is shown once at creation time. The database stores only the SHA-256 hash and a 10-character display prefix for identification.
 
-API keys have scopes (`read`, `ingest`, `admin`), optional expiration, and can be revoked. `last_used_at` is touched asynchronously via the same touch worker. Keys are minted through `POST /auth/keys` from a session only (`RequireSession`), or with the `taillight apikey` CLI; a key cannot mint another key, so revoking or expiring a key leaves no child key behind.
+API keys have scopes (`read`, `ingest`, `admin`), optional expiration, and can be revoked. `last_used_at` is touched asynchronously via the same touch worker. Keys are minted through `POST /auth/keys` from a session only (`RequireSession`), or with the `taillight apikey` CLI; a key cannot mint another key, so revoking or expiring a key leaves no child key behind. User management and password changes are session-only for the same reason.
 
 ### LDAP authentication (optional)
 
@@ -450,7 +450,7 @@ When `ldap.enabled` is set, `internal/ldap` verifies logins against a directory 
 2. Search for the user under `user_search_base` with `user_filter` (the `%s` placeholder receives the escaped username).
 3. Bind as the found user with the supplied password.
 4. Map the user's groups through `group_role_map` (full DN or bare CN): `admin` grants is_admin, any other value authorizes a regular user, and a user in **no** mapped group is denied (`ErrNotAuthorized`). Because that denial comes only after the password bind in step 3 succeeded, login then calls `RevokeLDAPUser`: in one transaction it clears is_admin on the user's LDAP row, revoking its admin-scope API keys, and deletes its sessions. A wrong password (`ErrInvalidPassword`) or unknown user (`ErrUserNotFound`) needs no password to produce and changes nothing.
-5. Upsert the user locally (`UpsertLDAPUser`, `auth_source='ldap'`) so sessions and API keys work as they do for local users, except that the session lasts 12 hours. A login that changes is_admin from true to false revokes the user's admin-scope API keys in the same transaction.
+5. Upsert the user locally (`UpsertLDAPUser`, `auth_source='ldap'`) so sessions and API keys work as they do for local users, except that the session lasts 12 hours. A login that changes is_admin from true to false revokes the user's admin-scope API keys in the same transaction. A login that takes over a same-name local or OIDC row ends that row's sessions and API keys, and `CreateSession` and `CreateAPIKey` insert only while the row still has the `auth_source` the caller authenticated with, so a request already in flight leaves nothing behind either.
 
 ### OIDC single sign-on (optional)
 
@@ -492,7 +492,7 @@ func HasGrant(scopes []string, user *model.User, scope string) bool {
 }
 ```
 
-Neither credential is a blanket admin grant: admin routes require the `is_admin` flag of the session user or of the API key's owner, read from the users row on every request. An admin-scope key whose owner is not an admin keeps the `read` and `ingest` grants that `admin` implies. When a login clears `is_admin` (`UpsertLDAPUser`, `UpsertOIDCUser`), the user's admin-scope keys are revoked in the same transaction, so a later re-promotion does not bring them back. Routes are grouped by scope in `serve.go`: `read` for GET endpoints, `ingest` for the POST ingest endpoint, and `admin` for write operations. The self-service account writes (email, preferences, key revocation, revoke-all sessions) sit behind `RequireSessionOrAdminKey`, which lets every session through and requires the `admin` grant of an API key. `RevokeKey` also requires the caller's `admin` grant (`HasGrant`) to revoke another user's key.
+Neither credential is a blanket admin grant: admin routes require the `is_admin` flag of the session user or of the API key's owner, read from the users row on every request. An admin-scope key whose owner is not an admin keeps the `read` and `ingest` grants that `admin` implies. When a login clears `is_admin` (`UpsertLDAPUser`, `UpsertOIDCUser`), the user's admin-scope keys are revoked in the same transaction, so a later re-promotion does not bring them back. Routes are grouped by scope in `serve.go`: `read` for GET endpoints, `ingest` for the POST ingest endpoint, and `admin` for write operations. `GET /auth/me` and `GET /auth/keys` always require `read` of an API key. User management requires an admin's session, and `PATCH /auth/users/{id}/password` any session: the handler lets a local user change their own password and an admin reset another's. The self-service account writes (email, preferences, key revocation, revoke-all sessions) sit behind `RequireSessionOrAdminKey`, which lets every session through and requires the `admin` grant of an API key. `RevokeKey` also requires the caller's `admin` grant (`HasGrant`) to revoke another user's key.
 
 ---
 
@@ -565,21 +565,21 @@ func escapeLike(s string) string {
 
 This prevents filter parameters from smuggling LIKE metacharacters into pattern matches.
 
-### Full-text search
+### Search
 
-Syslog search uses case-insensitive `ILIKE` with `%` wrapping (served by the trigram GIN index):
+Every feed searches for a case-insensitive substring, and the live stream (`Matches` in `model/`) and the browser (`live-filters.ts`) use the same rule. Syslog search uses `ILIKE` with `%` wrapping (served by the trigram GIN index):
 
 ```go
 qb = qb.Where("message ILIKE ?", "%"+escaped+"%")
 ```
 
-Applog search uses PostgreSQL's `tsvector`/`tsquery` for indexed full-text search:
+Applog search covers the message and the attrs as text, without an index:
 
 ```go
-qb = qb.Where("search_vector @@ plainto_tsquery('simple', ?)", f.Search)
+qb = qb.Where("(msg ILIKE ? OR attrs::text ILIKE ?)", pattern, pattern)
 ```
 
-The `search_vector` column is a stored generated column. The `'simple'` dictionary avoids stemming, which is appropriate for log messages.
+A search is limited to 31 days. The worst case, a term that is not there, took 1.3 s over one million rows spread across 31 days (measured December 2026).
 
 ### Batch insert
 
@@ -598,6 +598,8 @@ func (s *Store) InsertLogBatch(ctx context.Context, events []model.AppLogEvent) 
 
 Each INSERT uses `RETURNING` so the caller gets back the populated `id` and `received_at` without additional queries.
 
+The batch is one implicit transaction, so one refused row fails it all. When it fails on a data exception (SQLSTATE class 22), the entries are inserted one by one and only the refused ones are skipped; any other error is returned.
+
 ### Meta caching
 
 Distinct values for filter dropdowns (hostnames, programs, services, etc.) come from trigger-maintained cache tables (`srvlog_meta_cache`, `netlog_meta_cache`, `applog_meta_cache`) rather than live `SELECT DISTINCT` queries over hypertables. Only whitelisted columns are allowed:
@@ -607,6 +609,8 @@ var allowedMetaColumns = map[string]struct{}{
     "hostname": {}, "programname": {}, "syslogtag": {},
 }
 ```
+
+A list holds at most 10,000 values: the most recently seen ones, returned in alphabetical order. `last_seen_at` is refreshed at most once an hour per value, so a device that keeps logging is back in the list within about an hour of a burst of new names. A `search` looks through every cached value instead.
 
 ### Batch queries for summaries
 
@@ -633,15 +637,15 @@ The `path` label uses the chi route pattern (e.g., `/api/v1/srvlog/{id}`) rather
 |--------|------|-------------|
 | `sse_clients_active` / `netlog_sse_clients_active` / `applog_sse_clients_active` | gauge | Current SSE connections |
 | `events_broadcast_total` / `netlog_…` / `applog_…` | counter | Events broadcast |
-| `events_dropped_total` / `netlog_…` / `applog_…` | counter | Events dropped (slow clients) |
+| `events_dropped_total` / `netlog_…` / `applog_…` | counter | Events not sent because the client had fallen behind; it is evicted and resyncs |
 
 ### Listener metrics
 
 - `listener_reconnects_total` -- reconnection attempts
-- `listener_gap_fill_events_total{channel}` / `listener_gap_fill_duration_seconds{channel}` -- gap-fill recovery
-- `listener_gap_fill_truncated_total{channel}` -- gap fill hit the 10,000-row cap (events may be missing)
+- `listener_gap_fill_events_total{channel}` / `listener_gap_fill_duration_seconds{channel}` -- rows gap fill sent, and how long a pass took
 - `listener_payload_parse_errors_total{channel}` -- malformed NOTIFY payloads
 - `notifications_received_total{channel}` -- notifications consumed by the bridge workers
+- `event_fetch_failures_total{channel}` -- notified rows given up on after retries, so neither shown live nor checked against notification rules
 - `muted_events_total{feed}` -- netlog/srvlog events marked muted by a mute rule at dispatch
 
 ### Database metrics
@@ -697,7 +701,7 @@ A single goroutine drains a queue of report IDs (`QueueDepth = 5`):
 
 ### Scheduler (`internal/scheduler`)
 
-`AnalysisScheduler` and `SummaryScheduler` both tick every 60 seconds. The analysis scheduler fires a schedule when the wall clock is within `[scheduled, scheduled+5m]` in the schedule's timezone, the frequency's day check passes, and `last_run_at` is older than half the period (double-fire guard). A failed enqueue leaves `last_run_at` unstamped so the next tick retries while still inside the firing window; `scheduledPeriodEnd` truncates to the scheduled minute so retries land on the same period (and therefore the same slug and duplicate-active key). Both schedulers take an injectable `now func() time.Time` clock, which is what the table-driven scheduler tests use to walk fake time.
+`AnalysisScheduler` and `SummaryScheduler` both tick every 60 seconds and share one rule (`due`). They fire a schedule when the wall clock is within `[scheduled, scheduled+5m]` in the schedule's timezone, the frequency's day check passes, and `last_run_at` is older than half the period (double-fire guard). The summary scheduler stamps `last_run_at` before it sends, and sends in the background, so a channel that is down does not hold up the other schedules; "send now" does not stamp it. A failed analysis enqueue leaves `last_run_at` unstamped so the next tick retries while still inside the firing window; `scheduledPeriodEnd` is the latest scheduled time that has passed, so retries land on the same period (and therefore the same slug and duplicate-active key). Both schedulers take an injectable `now func() time.Time` clock, which is what the table-driven scheduler tests use to walk fake time.
 
 ---
 

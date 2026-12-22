@@ -283,11 +283,13 @@ func TestIntegration_NotifyPayloadCarriesReceivedAt(t *testing.T) {
 				t.Errorf("notification = %+v, want %s/%d with no received_at", n, feed.channel, infID)
 			}
 
-			if _, err := pool.Exec(ctx, "SELECT pg_notify($1, $2)", feed.channel, fmt.Sprint(id)); err != nil {
+			// An ID of its own: the listener sends each ID once.
+			bareID := infID + 1000
+			if _, err := pool.Exec(ctx, "SELECT pg_notify($1, $2)", feed.channel, fmt.Sprint(bareID)); err != nil {
 				t.Fatalf("send id-only payload: %v", err)
 			}
-			if n := next(t); n.Channel != feed.channel || n.ID != id || !n.ReceivedAt.IsZero() {
-				t.Errorf("notification = %+v, want %s/%d with no received_at", n, feed.channel, id)
+			if n := next(t); n.Channel != feed.channel || n.ID != bareID || !n.ReceivedAt.IsZero() {
+				t.Errorf("notification = %+v, want %s/%d with no received_at", n, feed.channel, bareID)
 			}
 		})
 	}

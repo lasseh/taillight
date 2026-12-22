@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lasseh/taillight/internal/analyzer"
 	"github.com/lasseh/taillight/internal/model"
@@ -26,6 +27,7 @@ type fakeReportStore struct {
 	casCalls     int
 	casErr       error
 	failedMsg    string
+	report       model.AnalysisReport
 }
 
 func newFakeReportStore() *fakeReportStore {
@@ -52,7 +54,7 @@ func (f *fakeReportStore) InsertPendingReport(_ context.Context, r model.Analysi
 }
 func (f *fakeReportStore) DeleteReport(_ context.Context, _ int64) error { return nil }
 func (f *fakeReportStore) GetReport(_ context.Context, _ int64) (model.AnalysisReport, error) {
-	return model.AnalysisReport{}, nil
+	return f.report, nil
 }
 func (f *fakeReportStore) MarkReportRunning(_ context.Context, _ int64) error { return nil }
 func (f *fakeReportStore) MarkReportFailed(_ context.Context, _ int64, msg string) error {
@@ -142,10 +144,12 @@ func TestFireCompletionDecoratesReport(t *testing.T) {
 // fakeRunner returns a fixed error from Run so process() failure paths can
 // be exercised without a real analyzer.
 type fakeRunner struct {
-	err error
+	err    error
+	params analyzer.RunParams // of the last run
 }
 
-func (f *fakeRunner) Run(_ context.Context, _ analyzer.RunParams) (analyzer.Result, error) {
+func (f *fakeRunner) Run(_ context.Context, params analyzer.RunParams) (analyzer.Result, error) {
+	f.params = params
 	return analyzer.Result{}, f.err
 }
 func (f *fakeRunner) Model() string { return "test-model" }
@@ -201,5 +205,19 @@ func TestProcessRedactsOllamaDialError(t *testing.T) {
 	}
 	if strings.Contains(store.failedMsg, "ollama-internal") || strings.Contains(store.failedMsg, "11434") {
 		t.Errorf("persisted failure message leaks internal host:port: %q", store.failedMsg)
+	}
+}
+
+// TestProcessRunsTheReportsWindow checks a run gets the window its row is
+// labelled with, however long it waited in the queue.
+func TestProcessRunsTheReportsWindow(t *testing.T) {
+	end := time.Date(2026, time.June, 17, 10, 0, 0, 0, time.UTC)
+	store := newFakeReportStore()
+	store.report = model.AnalysisReport{Feed: "netlog", PeriodStart: end.Add(-time.Hour), PeriodEnd: end}
+	runner := &fakeRunner{err: errors.New("stop here")}
+	NewAnalysis(store, runner, discardLogger(), 0, nil).process(context.Background(), 1)
+
+	if runner.params.Period != time.Hour || !runner.params.PeriodEnd.Equal(end) {
+		t.Errorf("run covers %v up to %v, want 1h up to %v", runner.params.Period, runner.params.PeriodEnd, end)
 	}
 }

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sys
 import threading
 import time
 import unittest
@@ -61,7 +62,7 @@ def start_server(handler_class):
     """Start a local HTTP server and return (server, url)."""
     server = HTTPServer(("127.0.0.1", 0), handler_class)
     server.captured = []
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     port = server.server_address[1]
     return server, f"http://127.0.0.1:{port}/ingest"
@@ -458,6 +459,202 @@ class TestTaillightHandler(unittest.TestCase):
         finally:
             logger.removeHandler(handler)
             server.shutdown()
+
+
+class ScriptedHandler(BaseHTTPRequestHandler):
+    """Answers with the statuses in server.statuses, then 202."""
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.server.captured.append({"body": json.loads(body), "headers": dict(self.headers)})
+        status = self.server.statuses.pop(0) if self.server.statuses else 202
+        self.send_response(status)
+        if status in (301, 302, 307, 308):
+            self.send_header("Location", self.server.redirect_to)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        self.server.captured.append({"body": None, "headers": dict(self.headers)})
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+class TestIngestContract(unittest.TestCase):
+    """What the server would refuse, and what happens when it does."""
+
+    def setUp(self):
+        self.server, self.url = start_server(ScriptedHandler)
+        self.server.statuses = []
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        for name in ("_BACKOFF_INITIAL", "_BACKOFF_MAX"):
+            patch = mock.patch(f"taillight_sdk._handler.{name}", 0.05)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def handler(self, **kwargs):
+        kwargs = {"service": "svc", "flush_interval": 0.02, **kwargs}
+        handler = TaillightHandler(endpoint=self.url, **kwargs)
+        self.addCleanup(handler.shutdown)
+        return handler
+
+    def ship(self, *args, level=logging.INFO, pathname="app.py", exc_info=None, stack=None, **extra):
+        """Send one record through a new handler and return the entry received."""
+        handler = self.handler()
+        record = logging.LogRecord("x", level, pathname, 7, *args, exc_info, sinfo=stack)
+        record.__dict__.update(extra)
+        handler.emit(record)
+        handler.shutdown()
+        self.assertEqual(handler.send_failed, 0)
+        return self.server.captured[-1]["body"]["logs"][0]
+
+    def test_traceback_is_sent(self):
+        try:
+            _ = 1 / 0
+        except ZeroDivisionError:
+            entry = self.ship("job failed", (), exc_info=sys.exc_info(), job=3)
+        self.assertEqual(entry["msg"], "job failed")
+        self.assertEqual(entry["attrs"]["job"], 3)
+        self.assertIn("1 / 0", entry["attrs"]["exception"])
+        self.assertTrue(entry["attrs"]["exception"].endswith("ZeroDivisionError: division by zero"))
+
+    def test_stack_and_no_exception(self):
+        self.assertEqual(self.ship("m", (), stack="Stack: here")["attrs"], {"stack": "Stack: here"})
+        self.assertNotIn("attrs", self.ship("m", (), exc_info=(None, None, None)))
+
+    def test_entry_is_made_to_fit(self):
+        self.assertEqual(self.ship("", ())["msg"], "(empty)")
+        source = self.ship("m", (), pathname="/é" * 200 + "/app.py")["source"]
+        self.assertLessEqual(len(source.encode()), 256)
+        self.assertTrue(source.endswith("/app.py:7"))
+        self.assertEqual(self.ship("bad \ud800 text", ())["msg"], "bad ? text")
+
+    def test_oversized_attrs_keep_the_traceback(self):
+        try:
+            raise ValueError("x" * 100_000 + " the end")
+        except ValueError:
+            attrs = self.ship("m", (), exc_info=sys.exc_info(), blob="y" * 70_000)["attrs"]
+        self.assertEqual(set(attrs), {"_attrs_dropped_bytes", "exception"})
+        self.assertTrue(attrs["exception"].endswith(" the end"))
+        self.assertLessEqual(len(json.dumps(attrs)), 64 * 1024)
+
+    def test_values_json_cannot_hold(self):
+        loop = {}
+        loop["self"] = loop
+        attrs = self.ship("m", (), loss=float("nan"), epoch=3, loop=loop, by={(1, 2): "t"})["attrs"]
+        self.assertEqual(attrs["loss"], "nan")
+        self.assertEqual(attrs["epoch"], 3)
+        self.assertEqual(attrs["by"], "{(1, 2): 't'}")
+
+    def test_logged_object_is_a_snapshot(self):
+        handler = self.handler(flush_interval=0.3)
+        state = {"step": 1}
+        record = logging.LogRecord("x", logging.INFO, "app.py", 7, "m", (), None)
+        record.state = state
+        handler.emit(record)
+        state["step"] = 2
+        handler.shutdown()
+        self.assertEqual(self.server.captured[0]["body"]["logs"][0]["attrs"]["state"]["step"], 1)
+
+    def send_through(self, statuses, count=1, **kwargs):
+        """Emit count records against the statuses and wait until all are settled."""
+        self.server.statuses = list(statuses)
+        handler = self.handler(**kwargs)
+        for i in range(count):
+            handler.emit(logging.LogRecord("x", logging.INFO, "app.py", 7, "m%d", (i,), None))
+        time.sleep(0.4)
+        return handler, [
+            [e["msg"] for e in c["body"]["logs"]] if c["body"] else None for c in self.server.captured
+        ]
+
+    def test_failed_batch_is_sent_again(self):
+        for status in (500, 503, 401, 408, 429):
+            with self.subTest(status):
+                self.server.captured.clear()
+                handler, sent = self.send_through([status])
+                self.assertEqual(sent, [["m0"], ["m0"]])
+                self.assertEqual(handler.send_failed, 0)
+
+    def test_second_failure_loses_the_batch(self):
+        handler, sent = self.send_through([503, 503], count=3)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(handler.send_failed, 3)
+
+    def test_refused_batch_is_not_sent_again(self):
+        handler, sent = self.send_through([400], count=3)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(handler.send_failed, 3)
+
+    def test_redirect_is_not_followed(self):
+        for status in (301, 302, 307, 308):
+            with self.subTest(status):
+                self.server.captured.clear()
+                self.server.redirect_to = self.url
+                handler, sent = self.send_through([status], api_key="secret")
+                self.assertEqual(sent, [["m0"]])
+                self.assertEqual(handler.send_failed, 1)
+
+    def test_bad_api_key_is_counted_and_not_printed(self):
+        with mock.patch("sys.stderr") as stderr:
+            handler, _ = self.send_through([], api_key="secret\n")
+        self.assertEqual(handler.send_failed, 1)
+        self.assertNotIn("secret", str(stderr.mock_calls))
+
+    def test_backoff_grows(self):
+        with mock.patch("taillight_sdk._handler._BACKOFF_MAX", 60.0):
+            _, sent = self.send_through([503] * 50, count=30, batch_size=1)
+        # In 0.4 s: at 0, 0.05, 0.15 and 0.35.
+        self.assertLessEqual(len(sent), 4)
+        self.assertGreater(len(sent), 1)
+
+    def test_shutdown_sends_the_failed_batch_and_the_rest_in_chunks(self):
+        with mock.patch("taillight_sdk._handler._BACKOFF_INITIAL", 60.0):
+            self.server.statuses = [503]
+            handler = self.handler(batch_size=5000, buffer_size=5000)
+            self.assertEqual(handler.batch_size, 1000)
+            record = logging.LogRecord("x", logging.INFO, "app.py", 7, "first", (), None)
+            handler.emit(record)
+            time.sleep(0.2)  # sent, failed, and now waiting for 60 s
+            for i in range(2500):
+                handler.emit(logging.LogRecord("x", logging.INFO, "app.py", 7, "m%d", (i,), None))
+            handler.shutdown()
+        sizes = [len(c["body"]["logs"]) for c in self.server.captured]
+        self.assertEqual(sizes, [1, 1, 1000, 1000, 500])
+        self.assertEqual((handler.send_failed, handler.dropped), (0, 0))
+
+    def test_shutdown_gives_up_after_one_failure(self):
+        with mock.patch("taillight_sdk._handler._BACKOFF_INITIAL", 60.0):
+            self.server.statuses = [503] * 9
+            handler = self.handler(batch_size=10)
+            for i in range(35):
+                handler.emit(logging.LogRecord("x", logging.INFO, "app.py", 7, "m%d", (i,), None))
+            time.sleep(0.2)
+            handler.shutdown()
+        self.assertEqual(len(self.server.captured), 2)
+        self.assertEqual(handler.send_failed, 35)
+
+    def test_big_entries_are_split_over_requests(self):
+        handler = self.handler(flush_interval=0.3)
+        for _ in range(80):
+            handler.emit(logging.LogRecord("x", logging.INFO, "a.py", 7, "x" * 65536, (), None))
+        handler.shutdown()
+        self.assertEqual([len(c["body"]["logs"]) for c in self.server.captured], [64, 16])
+
+    def test_constructor_refuses_what_cannot_work(self):
+        for kwargs in (
+            {"endpoint": "logs.example/api/v1/applog/ingest"},
+            {"endpoint": "ftp://logs.example/x"},
+            {"endpoint": "https://"},
+            {"service": "s" * 129},
+            {"component": "é" * 65},
+            {"host": "h" * 257},
+        ):
+            with self.subTest(kwargs), self.assertRaises(ValueError):
+                TaillightHandler(**{"endpoint": self.url, "service": "svc", **kwargs})
 
 
 if __name__ == "__main__":

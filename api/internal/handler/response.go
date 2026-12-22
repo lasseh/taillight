@@ -3,7 +3,9 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -63,11 +65,16 @@ func mustJSON(v any) ([]byte, bool) {
 	return data, true
 }
 
-// isClientGone returns true if the request context was canceled (client
-// disconnected). Callers should return early without logging — there is
-// no one to send a response to.
+// isClientGone returns true if the request context has ended: the client
+// disconnected, or the route's timeout passed and middleware.Timeout answers
+// 504. Callers should return early without logging or responding. A timeout is
+// logged here, since the failed query is not.
 func isClientGone(r *http.Request) bool {
-	return r.Context().Err() != nil
+	err := r.Context().Err()
+	if errors.Is(err, context.DeadlineExceeded) {
+		LoggerFromContext(r.Context()).Warn("request timed out", "path", r.URL.Path)
+	}
+	return err != nil
 }
 
 // emptySlice ensures nil slices are returned as [] in JSON.

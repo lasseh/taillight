@@ -138,6 +138,14 @@ type Config struct {
 	FlushPeriod time.Duration // Flush at least this often.
 	BufferSize  int           // Buffered channel capacity.
 
+	// BlockWhenFull makes a log call wait for room in a full buffer instead
+	// of dropping the entry, until the context of that call is done. The wait
+	// ends even while the endpoint is down, because a batch is given up after
+	// one retry, but each attempt can take SendTimeout. Meant for programs
+	// that ship other programs' logs; in a service it lets a slow endpoint
+	// stall the code that logs.
+	BlockWhenFull bool
+
 	// SendTimeout bounds each HTTP POST (including TLS handshake). Default 30s.
 	// Applied as Client.Timeout when Client is nil, and as a per-send context
 	// deadline in all cases so a hung endpoint cannot stall the drain loop.
@@ -369,7 +377,7 @@ func (h *Handler) Enabled(_ context.Context, level slog.Level) bool {
 
 // Handle converts the slog.Record to a logEntry and pushes it to the channel.
 // Entries submitted after Shutdown begins are dropped and counted.
-func (h *Handler) Handle(_ context.Context, r slog.Record) error {
+func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	// Hold the read side of the shutdown barrier for the entire call. This
 	// guarantees that either (a) we observe closing=true and drop, or
 	// (b) we complete our channel push before Shutdown's Lock can return.
@@ -457,10 +465,19 @@ func (h *Handler) Handle(_ context.Context, r slog.Record) error {
 
 	select {
 	case h.ch <- entry:
+		return nil
 	default:
-		h.state.dropped.Add(1)
 	}
-
+	if h.cfg.BlockWhenFull {
+		// The loop keeps receiving until Shutdown's barrier has passed, which
+		// waits for this call, so a push during Shutdown completes too.
+		select {
+		case h.ch <- entry:
+			return nil
+		case <-ctx.Done():
+		}
+	}
+	h.state.dropped.Add(1)
 	return nil
 }
 

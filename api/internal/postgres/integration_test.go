@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/lasseh/taillight/internal/ingestbridge"
 	"github.com/lasseh/taillight/internal/model"
 	"github.com/lasseh/taillight/internal/mute"
+	"github.com/lasseh/taillight/internal/notification"
 )
 
 // These tests exercise real query execution, row scanning, keyset pagination,
@@ -222,6 +224,40 @@ func TestIntegration_AppLogBatchInsertOrder(t *testing.T) {
 	}
 }
 
+// TestIntegration_AppLogBatchKeepsGoodEntries verifies that an entry Postgres
+// refuses costs only itself, and that no entry is stored twice.
+func TestIntegration_AppLogBatchKeepsGoodEntries(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "applog_events")
+	store := NewStore(pool)
+	ts := time.Now().UTC()
+	entry := func(msg, attrs string) model.AppLogEvent {
+		return model.AppLogEvent{Timestamp: ts, Level: "INFO", Service: "svc", Host: "h", Msg: msg, Attrs: json.RawMessage(attrs)}
+	}
+	batch := []model.AppLogEvent{entry("first", `{"n":1}`), entry("refused", `{"k":"\ud800"}`), entry("last", `{"n":2}`)}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := store.InsertLogBatch(cancelled, batch); err == nil {
+		t.Errorf("cancelled context: got %d events and no error", len(got))
+	}
+
+	inserted, err := store.InsertLogBatch(context.Background(), batch)
+	if err != nil {
+		t.Fatalf("InsertLogBatch: %v", err)
+	}
+	if len(inserted) != 2 || inserted[0].Msg != "first" || inserted[1].Msg != "last" || inserted[0].ID == 0 {
+		t.Errorf("inserted = %+v, want first and last", inserted)
+	}
+	var stored string
+	if err := pool.QueryRow(context.Background(), `SELECT string_agg(msg, ',' ORDER BY id) FROM applog_events`).Scan(&stored); err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if stored != "first,last" {
+		t.Errorf("stored %q, want first,last", stored)
+	}
+}
+
 // TestIntegration_GetAPIKeyByHash verifies the API-key/user join maps every
 // field correctly — the lookup the API-key middleware relies on.
 func TestIntegration_GetAPIKeyByHash(t *testing.T) {
@@ -237,7 +273,7 @@ func TestIntegration_GetAPIKeyByHash(t *testing.T) {
 	}
 
 	const keyHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	if _, err := authStore.CreateAPIKey(ctx, user.ID.Bytes, "ci-key", keyHash, "tl_abc1234", []string{"ingest"}, nil); err != nil {
+	if _, err := authStore.CreateAPIKey(ctx, user, "ci-key", keyHash, "tl_abc1234", []string{"ingest"}, nil); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
 
@@ -387,7 +423,7 @@ func TestIntegration_AdminDemotionRevokesAdminKeys(t *testing.T) {
 			addKey := func(u model.User, name string, scopes ...string) string {
 				t.Helper()
 				hash := tt.name + "-" + name
-				if _, err := authStore.CreateAPIKey(ctx, u.ID.Bytes, name, hash, "tl_x", scopes, nil); err != nil {
+				if _, err := authStore.CreateAPIKey(ctx, u, name, hash, "tl_x", scopes, nil); err != nil {
 					t.Fatalf("CreateAPIKey %s: %v", name, err)
 				}
 				return hash
@@ -456,14 +492,14 @@ func TestIntegration_RevokeLDAPUser(t *testing.T) {
 		hash string
 		user model.User
 	}{{"dana-session", dana}, {"frank-session", local}} {
-		if err := authStore.CreateSession(ctx, s.hash, s.user.ID.Bytes, expires, "127.0.0.1", "test"); err != nil {
+		if err := authStore.CreateSession(ctx, s.hash, s.user, expires, "127.0.0.1", "test"); err != nil {
 			t.Fatalf("CreateSession %s: %v", s.hash, err)
 		}
 	}
-	if _, err := authStore.CreateAPIKey(ctx, dana.ID.Bytes, "admin", "dana-admin", "tl_x", []string{"admin"}, nil); err != nil {
+	if _, err := authStore.CreateAPIKey(ctx, dana, "admin", "dana-admin", "tl_x", []string{"admin"}, nil); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
-	if _, err := authStore.CreateAPIKey(ctx, dana.ID.Bytes, "read", "dana-read", "tl_x", []string{"read"}, nil); err != nil {
+	if _, err := authStore.CreateAPIKey(ctx, dana, "read", "dana-read", "tl_x", []string{"read"}, nil); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
 
@@ -601,10 +637,10 @@ func TestIntegration_LDAPTakeoverEndsPriorAccess(t *testing.T) {
 	}
 	seed := func(u model.User, prefix string) {
 		t.Helper()
-		if err := authStore.CreateSession(ctx, prefix+"-session", u.ID.Bytes, expires, "127.0.0.1", "test"); err != nil {
+		if err := authStore.CreateSession(ctx, prefix+"-session", u, expires, "127.0.0.1", "test"); err != nil {
 			t.Fatalf("CreateSession %s: %v", prefix, err)
 		}
-		if _, err := authStore.CreateAPIKey(ctx, u.ID.Bytes, prefix, prefix+"-key", "tl_x", []string{"read"}, nil); err != nil {
+		if _, err := authStore.CreateAPIKey(ctx, u, prefix, prefix+"-key", "tl_x", []string{"read"}, nil); err != nil {
 			t.Fatalf("CreateAPIKey %s: %v", prefix, err)
 		}
 	}
@@ -676,6 +712,121 @@ func TestIntegration_LDAPTakeoverEndsPriorAccess(t *testing.T) {
 	}
 }
 
+// TestIntegration_LDAPTakeoverInFlight runs a takeover against a session and a
+// key that the previous holder is creating at the same time. Whichever gets
+// the users row first, the previous holder is left with neither.
+func TestIntegration_LDAPTakeoverInFlight(t *testing.T) {
+	pool := testPool(t)
+	authStore := NewAuthStore(pool)
+	defer authStore.Stop()
+	ctx := context.Background()
+	expires := time.Now().Add(time.Hour)
+
+	// waitBlocked returns once n backends wait for a lock.
+	waitBlocked := func(t *testing.T, n int) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			var got int
+			if err := pool.QueryRow(ctx,
+				`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+			).Scan(&got); err != nil {
+				t.Fatalf("read pg_stat_activity: %v", err)
+			}
+			if got == n {
+				return
+			}
+		}
+		t.Fatalf("no %d backends waiting for a lock", n)
+	}
+	// live counts the sessions and unrevoked keys on the user's row.
+	live := func(t *testing.T, u model.User) (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx,
+			`SELECT (SELECT count(*) FROM sessions WHERE user_id = $1)
+			      + (SELECT count(*) FROM api_keys WHERE user_id = $1 AND revoked_at IS NULL)`, u.ID).Scan(&n); err != nil {
+			t.Fatalf("count access: %v", err)
+		}
+		return n
+	}
+	creates := map[string]func(u model.User) error{
+		"session": func(u model.User) error {
+			return authStore.CreateSession(ctx, "new-session", u, expires, "127.0.0.1", "test")
+		},
+		"key": func(u model.User) error {
+			_, err := authStore.CreateAPIKey(ctx, u, "new", "new-key", "tl_x", []string{"read"}, nil)
+			return err
+		},
+	}
+	for name, create := range creates {
+		setup := func(t *testing.T) model.User {
+			t.Helper()
+			truncate(t, pool, "sessions", "api_keys", "users")
+			u, err := authStore.CreateUser(ctx, "carol", "password-hash", false)
+			if err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			if err := authStore.CreateSession(ctx, "old-session", u, expires, "127.0.0.1", "test"); err != nil {
+				t.Fatalf("CreateSession: %v", err)
+			}
+			return u
+		}
+		takeover := func(done chan<- error) {
+			_, err := authStore.UpsertLDAPUser(ctx, "carol", "", false)
+			done <- err
+		}
+
+		t.Run(name+" after the takeover has the row", func(t *testing.T) {
+			u := setup(t)
+			// Holding the old session row stops the takeover after it has
+			// locked the users row.
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer holder.Rollback(ctx) //nolint:errcheck // no-op after the rollback below
+			if _, err := holder.Exec(ctx, `SELECT 1 FROM sessions WHERE token_hash = 'old-session' FOR UPDATE`); err != nil {
+				t.Fatalf("lock session: %v", err)
+			}
+			took, created := make(chan error, 1), make(chan error, 1)
+			go takeover(took)
+			waitBlocked(t, 1)
+			go func() { created <- create(u) }()
+			waitBlocked(t, 2)
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("rollback: %v", err)
+			}
+			if err := <-took; err != nil {
+				t.Fatalf("UpsertLDAPUser: %v", err)
+			}
+			if err := <-created; !errors.Is(err, ErrHolderChanged) {
+				t.Errorf("create error = %v, want ErrHolderChanged", err)
+			}
+			if n := live(t, u); n != 0 {
+				t.Errorf("previous holder keeps %d sessions and keys", n)
+			}
+
+			u.AuthSource = "ldap"
+			if err := create(u); err != nil {
+				t.Errorf("create for the new holder: %v", err)
+			}
+		})
+		t.Run(name+" before the takeover", func(t *testing.T) {
+			u := setup(t)
+			if err := create(u); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			took := make(chan error, 1)
+			takeover(took)
+			if err := <-took; err != nil {
+				t.Fatalf("UpsertLDAPUser: %v", err)
+			}
+			if n := live(t, u); n != 0 {
+				t.Errorf("previous holder keeps %d sessions and keys", n)
+			}
+		})
+	}
+}
+
 // TestIntegration_LDAPTakeoverCleanupMigration runs migration 29 over a row
 // LDAP took over before the takeover ended prior access: its sessions and
 // keys end and its OIDC link is cleared. An OIDC row and an LDAP row with no
@@ -696,6 +847,7 @@ func TestIntegration_LDAPTakeoverCleanupMigration(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE users SET auth_source = 'ldap', is_admin = true WHERE id = $1`, taken.ID); err != nil {
 		t.Fatalf("simulate old takeover: %v", err)
 	}
+	taken.AuthSource = "ldap"
 	oidcUser, err := authStore.UpsertOIDCUser(ctx, "https://login.example.com", "sub-2", "erin", "", false)
 	if err != nil {
 		t.Fatalf("UpsertOIDCUser: %v", err)
@@ -708,10 +860,10 @@ func TestIntegration_LDAPTakeoverCleanupMigration(t *testing.T) {
 		prefix string
 		user   model.User
 	}{{"taken", taken}, {"oidc", oidcUser}, {"ldap", ldapUser}} {
-		if err := authStore.CreateSession(ctx, u.prefix+"-session", u.user.ID.Bytes, expires, "127.0.0.1", "test"); err != nil {
+		if err := authStore.CreateSession(ctx, u.prefix+"-session", u.user, expires, "127.0.0.1", "test"); err != nil {
 			t.Fatalf("CreateSession %s: %v", u.prefix, err)
 		}
-		if _, err := authStore.CreateAPIKey(ctx, u.user.ID.Bytes, u.prefix, u.prefix+"-key", "tl_x", []string{"read"}, nil); err != nil {
+		if _, err := authStore.CreateAPIKey(ctx, u.user, u.prefix, u.prefix+"-key", "tl_x", []string{"read"}, nil); err != nil {
 			t.Fatalf("CreateAPIKey %s: %v", u.prefix, err)
 		}
 	}
@@ -779,6 +931,31 @@ func TestIntegration_AnalysisScheduleNotifyChannels(t *testing.T) {
 	}
 	if len(got.NotifyChannelIDs) != 2 || got.NotifyChannelIDs[0] != 7 || got.NotifyChannelIDs[1] != 42 {
 		t.Fatalf("get returned NotifyChannelIDs = %v, want [7 42]", got.NotifyChannelIDs)
+	}
+
+	// Deleting a channel takes it off the schedule, which could otherwise
+	// not be saved again.
+	ch, err := store.CreateNotificationChannel(ctx, notification.Channel{
+		Name: "gone-soon", Type: "webhook", Config: json.RawMessage(`{"url":"https://example.com"}`),
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	got.NotifyChannelIDs = []int64{7, ch.ID}
+	if _, err := store.UpdateAnalysisSchedule(ctx, created.ID, got); err != nil {
+		t.Fatalf("update schedule: %v", err)
+	}
+	if err := store.DeleteNotificationChannel(ctx, ch.ID); err != nil {
+		t.Fatalf("delete channel: %v", err)
+	}
+	if got, err = store.GetAnalysisSchedule(ctx, created.ID); err != nil {
+		t.Fatalf("get schedule: %v", err)
+	}
+	if !slices.Equal(got.NotifyChannelIDs, []int64{7}) {
+		t.Fatalf("after deleting channel %d NotifyChannelIDs = %v, want [7]", ch.ID, got.NotifyChannelIDs)
+	}
+	if err := store.DeleteNotificationChannel(ctx, ch.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("deleting a missing channel = %v, want pgx.ErrNoRows", err)
 	}
 
 	// Clearing the list must persist as an empty slice, never NULL.
@@ -1089,33 +1266,9 @@ func TestIntegration_ListenerGapFillAfterReconnect(t *testing.T) {
 	truncate(t, pool, "srvlog_events")
 	// The infinite received_at row would break later list scans.
 	t.Cleanup(func() { truncate(t, pool, "srvlog_events") })
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	ctx := context.Background()
-
-	l := NewListener(os.Getenv("TEST_DATABASE_URL"), pool, 16, logger, []string{"srvlog_ingest"})
-	ch, err := l.Listen(ctx)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := l.Shutdown(shutdownCtx); err != nil {
-			t.Errorf("shutdown listener: %v", err)
-		}
-	})
-
-	insertEvent := func(msg string) int64 {
-		t.Helper()
-		var id int64
-		if err := pool.QueryRow(ctx,
-			`INSERT INTO srvlog_events (received_at, reported_at, hostname, fromhost_ip, severity, facility, message)
-			 VALUES (now(), now(), 'host1', '10.0.0.1'::inet, 6, 1, $1)
-			 RETURNING id`, msg).Scan(&id); err != nil {
-			t.Fatalf("insert event %q: %v", msg, err)
-		}
-		return id
-	}
+	ch := startSrvlogListener(t, pool, nil)
+	insertEvent := func(msg string) int64 { return insertListenerRow(t, pool, msg) }
 
 	// Deliver one event normally so the listener records a last-seen ID —
 	// the baseline the gap-fill query resumes from.
@@ -1129,33 +1282,7 @@ func TestIntegration_ListenerGapFillAfterReconnect(t *testing.T) {
 		t.Fatal("timed out waiting for baseline notification")
 	}
 
-	// Find and terminate the dedicated LISTEN backend. Tracking its PID lets
-	// us distinguish the dead connection from the reconnected one.
-	var listenPID int
-	if err := pool.QueryRow(ctx,
-		`SELECT pid FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE 'LISTEN %'`,
-	).Scan(&listenPID); err != nil {
-		t.Fatalf("find LISTEN backend: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, listenPID); err != nil {
-		t.Fatalf("terminate LISTEN backend: %v", err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var alive int
-		if err := pool.QueryRow(ctx,
-			`SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, listenPID,
-		).Scan(&alive); err != nil {
-			t.Fatalf("poll terminated backend: %v", err)
-		}
-		if alive == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("LISTEN backend %d still alive after terminate", listenPID)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	dropListenConn(t, pool)
 
 	// These rows' pg_notify has no listener to reach; only the gap fill (or a
 	// re-established LISTEN, if reconnect won the race) can deliver their IDs.
@@ -1184,6 +1311,196 @@ func TestIntegration_ListenerGapFillAfterReconnect(t *testing.T) {
 			t.Fatal("timed out waiting for gap-fill delivery after reconnect")
 		}
 	}
+}
+
+// startSrvlogListener starts a srvlog listener that is shut down with the test.
+// tune, when set, changes it before it starts.
+func startSrvlogListener(t *testing.T, pool *pgxpool.Pool, tune func(*Listener)) <-chan Notification {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	l := NewListener(os.Getenv("TEST_DATABASE_URL"), pool, 16, logger, []string{"srvlog_ingest"})
+	if tune != nil {
+		tune(l)
+	}
+	ch, err := l.Listen(context.Background())
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := l.Shutdown(shutdownCtx); err != nil {
+			t.Errorf("shutdown listener: %v", err)
+		}
+	})
+	return ch
+}
+
+// TestIntegration_SummaryTopIssues: messages that differ only in a number are
+// one issue, and an update hands back the schedule as it was given.
+func TestIntegration_SummaryTopIssues(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "netlog_events", "srvlog_events", "applog_events", "summary_schedules")
+	store := NewStore(pool)
+	ctx := context.Background()
+	now := time.Now()
+
+	for i := range 5 {
+		insertSrvlogEvent(t, pool, now, "h1", "", 3, fmt.Sprintf("Failed password from 10.0.0.%d port %d", i, 40000+i))
+	}
+	insertSrvlogEvent(t, pool, now, "h1", "", 3, "disk full")
+	insertSrvlogEvent(t, pool, now, "h1", "", 3, "disk full")
+	for i := range 3 {
+		if _, err := pool.Exec(ctx, `INSERT INTO applog_events (received_at, timestamp, level, service, host, msg)
+			VALUES ($1, $1, 'ERROR', 'api', 'h1', $2)`, now, fmt.Sprintf("request %d failed", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	issues, err := store.GetTopIssues(ctx, now.Add(-time.Hour), []string{"srvlog", "applog"}, nil, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for _, is := range issues {
+		got[is.Message] = is.Count
+	}
+	want := map[string]int64{"Failed password from 10.0.0.0 port 40000": 5, "request 0 failed": 3, "disk full": 2}
+	if !maps.Equal(got, want) {
+		t.Errorf("top issues = %v, want %v", got, want)
+	}
+
+	sched, err := store.CreateSummarySchedule(ctx, notification.SummarySchedule{
+		Name: "daily", Frequency: "daily", TimeOfDay: "07:00", Timezone: "UTC", EventKinds: []string{"srvlog"}, TopN: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched.TimeOfDay = "08:30"
+	updated, err := store.UpdateSummarySchedule(ctx, sched.ID, sched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.TimeOfDay != "08:30" || updated.Name != "daily" {
+		t.Errorf("updated schedule = %+v, want time 08:30", updated)
+	}
+}
+
+// insertListenerRow inserts one srvlog row through db, a pool or an open
+// transaction, and returns its ID.
+func insertListenerRow(t *testing.T, db interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, msg string) int64 {
+	t.Helper()
+	var id int64
+	if err := db.QueryRow(context.Background(),
+		`INSERT INTO srvlog_events (received_at, reported_at, hostname, fromhost_ip, severity, facility, message)
+		 VALUES (now(), now(), 'host1', '10.0.0.1'::inet, 6, 1, $1)
+		 RETURNING id`, msg).Scan(&id); err != nil {
+		t.Fatalf("insert event %q: %v", msg, err)
+	}
+	return id
+}
+
+// dropListenConn terminates the LISTEN backend and returns once it is gone.
+// The listener waits a second before it reconnects, so a row committed right
+// after this has no listener to reach.
+func dropListenConn(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	// Find and terminate the dedicated LISTEN backend. Tracking its PID lets
+	// us distinguish the dead connection from the reconnected one.
+	var listenPID int
+	if err := pool.QueryRow(ctx,
+		`SELECT pid FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE 'LISTEN %'`,
+	).Scan(&listenPID); err != nil {
+		t.Fatalf("find LISTEN backend: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, listenPID); err != nil {
+		t.Fatalf("terminate LISTEN backend: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var alive int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, listenPID,
+		).Scan(&alive); err != nil {
+			t.Fatalf("poll terminated backend: %v", err)
+		}
+		if alive == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("LISTEN backend %d still alive after terminate", listenPID)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// wantIDs reads one notification per ID and checks their order.
+func wantIDs(t *testing.T, ch <-chan Notification, ids ...int64) {
+	t.Helper()
+	for _, id := range ids {
+		select {
+		case n := <-ch:
+			if n.ID != id {
+				t.Fatalf("notification for ID %d, want %d of %v", n.ID, id, ids)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("timed out waiting for ID %d of %v", id, ids)
+		}
+	}
+}
+
+// TestIntegration_ListenerGapFillLateCommit commits a row while the listener
+// is disconnected whose ID is lower than one already sent. The row is sent
+// after the reconnect, and the one already sent is not sent again.
+func TestIntegration_ListenerGapFillLateCommit(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "srvlog_events")
+	ctx := context.Background()
+	ch := startSrvlogListener(t, pool, nil)
+	wantIDs(t, ch, insertListenerRow(t, pool, "first")) // sets the floor
+
+	slow, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer slow.Rollback(ctx) //nolint:errcheck // no-op after commit
+	late := insertListenerRow(t, slow, "late")
+	higher := insertListenerRow(t, pool, "higher")
+	if late > higher {
+		t.Fatalf("late row has ID %d, want it below %d", late, higher)
+	}
+	wantIDs(t, ch, higher)
+
+	dropListenConn(t, pool)
+	if err := slow.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	wantIDs(t, ch, late)
+	wantIDs(t, ch, insertListenerRow(t, pool, "after"))
+}
+
+// TestIntegration_ListenerGapFillPages recovers more rows than one page holds,
+// each once and in order, and none that were stored before the listener
+// started.
+func TestIntegration_ListenerGapFillPages(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "srvlog_events")
+	for i := range 3 {
+		insertListenerRow(t, pool, fmt.Sprintf("before start %d", i))
+	}
+	ch := startSrvlogListener(t, pool, func(l *Listener) { l.pageSize = 2 })
+	wantIDs(t, ch, insertListenerRow(t, pool, "first"))
+
+	dropListenConn(t, pool)
+	missed := make([]int64, 5)
+	for i := range missed {
+		missed[i] = insertListenerRow(t, pool, fmt.Sprintf("missed %d", i))
+	}
+	wantIDs(t, ch, missed...)
+	wantIDs(t, ch, insertListenerRow(t, pool, "after"))
 }
 
 // insertNetlogEvent seeds one netlog row. msg_pattern is not written here: a
@@ -1373,11 +1690,11 @@ func TestIntegration_GetNewMsgIDs(t *testing.T) {
 	}
 }
 
-// TestIntegration_GetEventClustersRanksByCount checks a bucket holding 5000
-// one-event hosts and signatures whose names sort first: the busy real hosts
-// still lead each list, the lists stop at the name limit, the counts cover
-// every distinct name, and rows before the window are left out.
-func TestIntegration_GetEventClustersRanksByCount(t *testing.T) {
+// TestIntegration_GetEventClusters checks that a cluster is one signature sent
+// by several hosts in one window. 5000 one-event hosts whose names sort first
+// must not hide the busy real ones, a recurring signature leaves room for the
+// others, and rows before the window are left out.
+func TestIntegration_GetEventClusters(t *testing.T) {
 	pool := testPool(t)
 	store := NewStore(pool)
 	ctx := context.Background()
@@ -1389,41 +1706,152 @@ func TestIntegration_GetEventClustersRanksByCount(t *testing.T) {
 			since := bucket.Add(2 * time.Minute)
 			inWindow := bucket.Add(3 * time.Minute)
 
-			// host and msgid are SQL expressions over g, the series counter.
+			// host is an SQL expression over g, the series counter.
 			seed := func(at time.Time, host, msgid string, n int) {
 				t.Helper()
 				//nolint:gosec // test-only literals, not user input
 				query := fmt.Sprintf(`INSERT INTO %s_events (received_at, reported_at, hostname, fromhost_ip, msgid, severity, facility, message)
-					SELECT $1, $1, %s, '10.0.0.1'::inet, %s, 6, 1, 'x' FROM generate_series(1, $2::int) g`, feed, host, msgid)
-				if _, err := pool.Exec(ctx, query, at, n); err != nil {
+					SELECT $1, $1, %s, '10.0.0.1'::inet, $3, 6, 1, 'x' FROM generate_series(1, $2::int) g`, feed, host)
+				if _, err := pool.Exec(ctx, query, at, n, msgid); err != nil {
 					t.Fatalf("seed %s: %v", host, err)
 				}
 			}
-			seed(inWindow, "'a-spoof-' || lpad(g::text, 4, '0')", "'A_SPOOF_' || lpad(g::text, 4, '0')", 5000)
-			seed(inWindow, "'zz-core-1'", "'ZZ_LINK_DOWN'", 30)
-			seed(inWindow, "'zz-core-3'", "'ZZ_OSPF_DOWN'", 20)
-			seed(inWindow, "'zz-core-2'", "'ZZ_BGP_DOWN'", 20)
+			seed(inWindow, "'a-spoof-' || lpad(g::text, 4, '0')", "LINK_DOWN", 5000)
+			seed(inWindow, "'zz-core-1'", "LINK_DOWN", 30)
+			seed(inWindow, "'zz-core-3'", "LINK_DOWN", 20)
+			seed(inWindow, "'zz-core-2'", "LINK_DOWN", 20)
 			// Same bucket, before the window: must not count or rank.
-			seed(bucket.Add(time.Minute), "'zz-early'", "'ZZ_EARLY'", 100)
+			seed(bucket.Add(time.Minute), "'zz-early'", "LINK_DOWN", 100)
+			// Different signatures on different hosts in one window: no cluster.
+			seed(inWindow, "'zz-login'", "UI_LOGIN", 500)
+			seed(inWindow, "'zz-trap'", "SNMP_TRAP", 500)
+			// Two hosts sending the same signature in ten windows in a row.
+			for i := range 10 {
+				at := inWindow.Add(time.Duration(i+1) * 5 * time.Minute)
+				seed(at, "'zz-cron-1'", "CRON", 200)
+				seed(at, "'zz-cron-2'", "CRON", 200)
+			}
+			seed(inWindow, "'zz-ntp-' || g", "NTP_LOST", 2)
 
 			got, err := store.GetEventClusters(ctx, model.AnalysisScope{Feed: feed}, since, 5, 5)
 			if err != nil {
 				t.Fatalf("GetEventClusters: %v", err)
 			}
-			if len(got) != 1 {
-				t.Fatalf("got %d clusters (%+v), want 1", len(got), got)
+			var signatures []string
+			for _, c := range got {
+				signatures = append(signatures, c.MsgIDs...)
+			}
+			if want := []string{"LINK_DOWN", "CRON", "CRON", "CRON", "NTP_LOST"}; !slices.Equal(signatures, want) {
+				t.Fatalf("clusters = %v, want %v", signatures, want)
 			}
 			c := got[0]
-			if !c.Bucket.Equal(bucket) || c.Total != 5070 || c.HostCount != 5003 || c.MsgIDCount != 5003 {
-				t.Errorf("cluster bucket=%v total=%d hosts=%d msgids=%d, want %v 5070 5003 5003", c.Bucket, c.Total, c.HostCount, c.MsgIDCount, bucket)
+			if !c.Bucket.Equal(bucket) || c.Total != 5070 || c.HostCount != 5003 || c.MsgIDCount != 1 {
+				t.Errorf("cluster bucket=%v total=%d hosts=%d msgids=%d, want %v 5070 5003 1", c.Bucket, c.Total, c.HostCount, c.MsgIDCount, bucket)
 			}
 			wantHosts := []string{"zz-core-1", "zz-core-2", "zz-core-3", "a-spoof-0001", "a-spoof-0002"}
 			if !slices.Equal(c.Hosts, wantHosts) {
 				t.Errorf("hosts = %v, want %v", c.Hosts, wantHosts)
 			}
-			wantMsgIDs := []string{"ZZ_LINK_DOWN", "ZZ_BGP_DOWN", "ZZ_OSPF_DOWN", "A_SPOOF_0001", "A_SPOOF_0002"}
-			if !slices.Equal(c.MsgIDs, wantMsgIDs) {
-				t.Errorf("msgids = %v, want %v", c.MsgIDs, wantMsgIDs)
+		})
+	}
+}
+
+// TestIntegration_AnalysisQueriesStopAtUntil puts one event inside the window
+// and one after its end, and checks that no analysis query counts the second.
+func TestIntegration_AnalysisQueriesStopAtUntil(t *testing.T) {
+	pool := testPool(t)
+	store := NewStore(pool)
+	ctx := context.Background()
+	until := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	since, baseline := until.Add(-3*time.Hour), until.Add(-24*time.Hour)
+	inside, after := until.Add(-30*time.Minute), until.Add(30*time.Minute)
+
+	check := func(t *testing.T, name string, got int64, err error) {
+		t.Helper()
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if got != 1 {
+			t.Errorf("%s counts %d events, want the 1 inside the window", name, got)
+		}
+	}
+
+	for _, feed := range syslogFeeds {
+		for _, hosts := range [][]string{nil, {"host-a", "host-b"}} {
+			t.Run(fmt.Sprintf("%s %v", feed, hosts), func(t *testing.T) {
+				truncate(t, pool, "netlog_events", "srvlog_events")
+				insertSyslogEvent(t, pool, feed, inside, "host-a", "IN", 3, "inside")
+				insertSyslogEvent(t, pool, feed, after, "host-a", "IN", 3, "after")
+				insertSyslogEvent(t, pool, feed, after, "host-b", "AFTER", 3, "after")
+				scope := model.AnalysisScope{Feed: feed, Hosts: hosts, Until: until}
+
+				top, err := store.GetTopMsgIDs(ctx, scope, since, 10)
+				if len(top) == 1 {
+					check(t, "GetTopMsgIDs severities", top[0].SeverityCounts[3], err)
+					check(t, "GetTopMsgIDs hosts", top[0].TopHosts[0].Count, err)
+				}
+				check(t, "GetTopMsgIDs signatures", int64(len(top)), err)
+				sev, err := store.GetSeverityComparison(ctx, scope, since, baseline)
+				if len(sev.Levels) != 1 {
+					t.Fatalf("GetSeverityComparison levels = %+v, want 1", sev.Levels)
+				}
+				check(t, "GetSeverityComparison", int64(sev.Levels[0].Current), err)
+				errHosts, err := store.GetTopErrorHosts(ctx, scope, since, 10)
+				check(t, "GetTopErrorHosts", int64(len(errHosts)), err)
+				fresh, err := store.GetNewMsgIDs(ctx, scope, since, baseline)
+				check(t, "GetNewMsgIDs", int64(len(fresh)), err)
+				clusters, err := store.GetEventClusters(ctx, scope, since, 24*60, 5)
+				if err != nil || len(clusters) != 0 {
+					t.Errorf("GetEventClusters = %+v, %v; want none", clusters, err)
+				}
+				samples, err := store.GetMsgIDSamples(ctx, scope, since, []string{"IN", "AFTER"}, 5)
+				check(t, "GetMsgIDSamples", int64(len(samples["IN"])+len(samples["AFTER"])), err)
+				timeline, err := store.GetVolumeTimeline(ctx, scope, since, until, 60)
+				check(t, "GetVolumeTimeline", int64(len(timeline)), err)
+				if feed == "srvlog" {
+					fac, err := store.GetTopFacilities(ctx, scope, since, 10)
+					if len(fac) != 1 {
+						t.Fatalf("GetTopFacilities = %+v, want 1", fac)
+					}
+					check(t, "GetTopFacilities", fac[0].Count, err)
+				}
+			})
+		}
+	}
+
+	for _, services := range [][]string{nil, {"api", "late"}} {
+		t.Run(fmt.Sprintf("applog %v", services), func(t *testing.T) {
+			truncate(t, pool, "applog_events")
+			insertAppLogEvent(t, pool, inside, "api", "", "h", "WARN", "queue full", "")
+			insertAppLogEvent(t, pool, after, "api", "", "h", "WARN", "queue full", "")
+			insertAppLogEvent(t, pool, after, "late", "", "h", "ERROR", "boom", "")
+			scope := model.AnalysisScope{Feed: "applog", Services: services, Until: until}
+			names := []string{"api", "late"}
+
+			stats, err := store.GetAppLogServiceStats(ctx, scope, since, baseline)
+			if len(stats) != 1 {
+				t.Fatalf("GetAppLogServiceStats = %+v, want api only", stats)
+			}
+			check(t, "GetAppLogServiceStats", stats[0].Current.Total, err)
+			top, err := store.GetAppLogTopTemplates(ctx, since, until, names, 5, 5)
+			if len(top) != 1 {
+				t.Fatalf("GetAppLogTopTemplates = %+v, want 1", top)
+			}
+			check(t, "GetAppLogTopTemplates", top[0].Count, err)
+			fresh, err := store.GetAppLogNewTemplates(ctx, scope, since, baseline)
+			if len(fresh) != 1 {
+				t.Fatalf("GetAppLogNewTemplates = %+v, want 1", fresh)
+			}
+			check(t, "GetAppLogNewTemplates", fresh[0].Count, err)
+			samples, err := store.GetAppLogTemplateSamples(ctx, since, until, []model.AppLogTemplateKey{top[0].AppLogTemplateKey}, 100)
+			if got := samples[top[0].AppLogTemplateKey].ReceivedAt; err != nil || !got.Equal(inside) {
+				t.Errorf("GetAppLogTemplateSamples = %v, %v; want the row at %v", got, err, inside)
+			}
+			timeline, err := store.GetAppLogVolumeTimeline(ctx, scope, since, until, 60)
+			check(t, "GetAppLogVolumeTimeline", int64(len(timeline)), err)
+			hygiene, err := store.GetAppLogHygiene(ctx, scope, since, 0.5, 1, 5)
+			check(t, "GetAppLogHygiene", hygiene.WarnPlusRows, err)
+			if len(hygiene.Dominant) == 1 {
+				check(t, "GetAppLogHygiene dominant", hygiene.Dominant[0].Count, err)
 			}
 		})
 	}
@@ -1500,16 +1928,16 @@ func TestIntegration_AnalysisQueriesHaveNoCTEScan(t *testing.T) {
 		{"netlog all hosts", model.AnalysisScope{Feed: "netlog"}},
 		{"netlog scoped", model.AnalysisScope{Feed: "netlog", Hosts: []string{"host-a"}}},
 		{"srvlog all hosts", model.AnalysisScope{Feed: "srvlog"}},
-		{"srvlog scoped", model.AnalysisScope{Feed: "srvlog", Hosts: []string{"host-a"}}},
+		{"srvlog scoped", model.AnalysisScope{Feed: "srvlog", Hosts: []string{"host-a"}, Until: now}},
 	} {
 		for _, q := range []struct {
 			name string
 			sql  string
 			args []any
 		}{
-			{"topErrorHostsQuery", topErrorHostsQuery(tc.scope), appendHostsArg([]any{since, 15}, tc.scope)},
-			{"newMsgIDsQuery", newMsgIDsQuery(tc.scope), appendHostsArg([]any{since, baselineSince}, tc.scope)},
-			{"eventClustersQuery", eventClustersQuery(tc.scope), appendHostsArg([]any{since, "5 minutes", 10}, tc.scope)},
+			{"topErrorHostsQuery", topErrorHostsQuery(tc.scope), appendScopeArgs([]any{since, 15}, tc.scope)},
+			{"newMsgIDsQuery", newMsgIDsQuery(tc.scope), appendScopeArgs([]any{since, baselineSince}, tc.scope)},
+			{"eventClustersQuery", eventClustersQuery(tc.scope), appendScopeArgs([]any{since, "5 minutes", 10}, tc.scope)},
 		} {
 			t.Run(tc.name+"/"+q.name, func(t *testing.T) {
 				rows, err := pool.Query(ctx, "EXPLAIN "+q.sql, q.args...)

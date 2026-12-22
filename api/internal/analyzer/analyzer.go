@@ -33,9 +33,9 @@ type Store interface {
 // every level. Only AnalysisScope.Services is honoured on this feed.
 type AppLogStore interface {
 	GetAppLogServiceStats(ctx context.Context, scope model.AnalysisScope, since, baselineSince time.Time) ([]model.AppLogServiceStats, error)
-	GetAppLogTopTemplates(ctx context.Context, since time.Time, services []string, errorLimit, warnLimit int) ([]model.AppLogTemplate, error)
+	GetAppLogTopTemplates(ctx context.Context, since, until time.Time, services []string, errorLimit, warnLimit int) ([]model.AppLogTemplate, error)
 	GetAppLogNewTemplates(ctx context.Context, scope model.AnalysisScope, since, baselineSince time.Time) ([]model.AppLogTemplate, error)
-	GetAppLogTemplateSamples(ctx context.Context, since time.Time, keys []model.AppLogTemplateKey, msgChars int) (map[model.AppLogTemplateKey]model.AppLogSample, error)
+	GetAppLogTemplateSamples(ctx context.Context, since, until time.Time, keys []model.AppLogTemplateKey, msgChars int) (map[model.AppLogTemplateKey]model.AppLogSample, error)
 	GetAppLogVolumeTimeline(ctx context.Context, scope model.AnalysisScope, since, until time.Time, bucketMinutes int) ([]model.AnalysisVolumeBucket, error)
 	GetAppLogHygiene(ctx context.Context, scope model.AnalysisScope, since time.Time, dominantShare float64, dominantMinEvents int64, dominantLimit int) (model.AppLogHygiene, error)
 }
@@ -77,11 +77,12 @@ type Config struct {
 // caller (the handler/worker pass through the persisted report.Hosts which
 // is normalized at insert time); the analyzer itself does not re-normalize.
 type RunParams struct {
-	Feed     string
-	Hosts    []string // syslog feeds only.
-	Services []string // applog only; normalized like Hosts.
-	Period   time.Duration
-	Mode     string // "" defaults to AnalysisModeDaily.
+	Feed      string
+	Hosts     []string // syslog feeds only.
+	Services  []string // applog only; normalized like Hosts.
+	Period    time.Duration
+	PeriodEnd time.Time // zero means now.
+	Mode      string    // "" defaults to AnalysisModeDaily.
 }
 
 // Result is the output of a single analysis run. Persistence is the caller's

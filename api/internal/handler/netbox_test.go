@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -243,8 +245,53 @@ func TestNetboxHandler_PerEntityErrorsDontFailRequest(t *testing.T) {
 		if lk.Found {
 			t.Errorf("upstream 500 should not produce found=true: %+v", lk)
 		}
-		if lk.Error == "" {
-			t.Errorf("expected per-entity Error, got none for %+v", lk)
+		if lk.Error != "request failed" {
+			t.Errorf("Error = %q, want %q", lk.Error, "request failed")
 		}
+	}
+}
+
+func TestNetboxHandler_LookupErrorDetailStaysInLog(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	release := make(chan struct{})
+	blocking := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer blocking.Close()
+	defer close(release)
+
+	tests := []struct {
+		name, url string
+		timeout   time.Duration
+		want      string
+	}{
+		{"unreachable", closed.URL, 0, "request failed"},
+		{"timeout", blocking.URL, 30 * time.Millisecond, "timed out"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := netbox.NewClient(netbox.Config{URL: tt.url, Token: "x", CacheTTL: time.Minute, Timeout: tt.timeout})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			var log bytes.Buffer
+			store := fakeNetboxStore{event: model.NetlogEvent{ID: 1, Hostname: "router1", Message: "up"}}
+			h := NewNetboxHandler(c, store, slog.New(slog.NewTextHandler(&log, nil)))
+
+			rr := doEnrich(t, h, "1")
+			var env netboxResponseEnvelope
+			if err := json.Unmarshal(rr.Body.Bytes(), &env); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if len(env.Data.Lookups) != 1 {
+				t.Fatalf("got %d lookups, want 1: %s", len(env.Data.Lookups), rr.Body.String())
+			}
+			if got := env.Data.Lookups[0].Error; got != tt.want {
+				t.Errorf("Error = %q, want %q", got, tt.want)
+			}
+			if addr := strings.TrimPrefix(tt.url, "http://"); !strings.Contains(log.String(), addr) {
+				t.Errorf("log lacks the address %s: %s", addr, log.String())
+			}
+		})
 	}
 }

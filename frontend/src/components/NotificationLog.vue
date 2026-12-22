@@ -7,6 +7,8 @@ import type {
   NotificationRule,
 } from '@/types/notification'
 
+const SERVER_LIMIT = 500 // most entries the API returns
+
 const entries = ref<NotificationLogEntry[]>([])
 const channels = ref<NotificationChannel[]>([])
 const rules = ref<NotificationRule[]>([])
@@ -52,9 +54,7 @@ function statusClass(status: string): string {
       return 'bg-t-green/10 text-t-green'
     case 'failed':
       return 'bg-t-red/10 text-t-red'
-    case 'rate_limited':
-      return 'bg-t-yellow/10 text-t-yellow'
-    case 'circuit_open':
+    case 'suppressed':
       return 'bg-t-yellow/10 text-t-yellow'
     default:
       return 'bg-t-fg-gutter/10 text-t-fg-gutter'
@@ -193,8 +193,7 @@ onMounted(fetchData)
           <option value="">all</option>
           <option value="sent">sent</option>
           <option value="failed">failed</option>
-          <option value="rate_limited">rate limited</option>
-          <option value="circuit_open">circuit open</option>
+          <option value="suppressed">suppressed</option>
         </select>
       </label>
     </div>
@@ -209,9 +208,11 @@ onMounted(fetchData)
         <div class="border-t-border border-b px-5 py-2.5">
           <h3 class="text-t-fg-dark text-xs font-semibold uppercase tracking-wide">
             Notification Log
-            <span class="text-t-fg-gutter ml-1 font-normal normal-case"
-              >{{ entries.length }} entries</span
-            >
+            <span class="text-t-fg-gutter ml-1 font-normal normal-case">{{
+              entries.length >= SERVER_LIMIT
+                ? `newest ${SERVER_LIMIT} entries, choose a shorter range for older ones`
+                : `${entries.length} entries`
+            }}</span>
           </h3>
         </div>
 

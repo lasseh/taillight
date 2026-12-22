@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lasseh/taillight/internal/model"
 )
@@ -44,7 +45,7 @@ func analysisScopes() []struct {
 		scope model.AnalysisScope
 	}{
 		{"all hosts", model.AnalysisScope{Feed: "netlog"}},
-		{"scoped", model.AnalysisScope{Feed: "netlog", Hosts: []string{"edge01", "edge02"}}},
+		{"scoped", model.AnalysisScope{Feed: "netlog", Hosts: []string{"edge01", "edge02"}, Until: time.Now()}},
 	}
 }
 
@@ -106,16 +107,12 @@ func TestEventClustersQueryFiltersEveryScan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sql := eventClustersQuery(tc.scope)
 
-			// The bucket scan and both per-bucket list scans each carry the
-			// window bound, and the lists rank by count, not by name.
-			if got := strings.Count(sql, "received_at >= $1"); got != 3 {
-				t.Errorf("got %d occurrences of `received_at >= $1`, want 3 (buckets + two lists)\n%s", got, sql)
+			// The events are read once, under the window bound.
+			if got := strings.Count(sql, "netlog_events") + strings.Count(sql, "srvlog_events"); got != 1 {
+				t.Errorf("got %d scans of the event table, want 1\n%s", got, sql)
 			}
-			if got := strings.Count(sql, "ORDER BY count(*) DESC"); got != 2 {
-				t.Errorf("got %d count-ranked lists, want 2\n%s", got, sql)
-			}
-			if strings.Contains(sql, "array_agg(DISTINCT") {
-				t.Errorf("name-sorted array_agg(DISTINCT) list reintroduced\n%s", sql)
+			if got := strings.Count(sql, "received_at >= $1"); got != 1 {
+				t.Errorf("got %d occurrences of `received_at >= $1`, want 1\n%s", got, sql)
 			}
 		})
 	}

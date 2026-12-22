@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
@@ -31,36 +32,43 @@ func analysisTableName(feed string) string {
 	}
 }
 
-// scopedSource returns the SQL FROM expression for the analyzer's source,
-// pre-filtered by hostname when the scope carries a host filter. When the
-// scope is unrestricted the feed's events table is returned as-is; when it
-// carries hostnames, the table is wrapped in a subquery that applies
-// `WHERE hostname = ANY($hostsParam)`.
+// scopedSource returns the SQL FROM expression for the analyzer's source: the
+// feed's events table, wrapped in a subquery that applies the scope's host
+// filter and end time when it has them. Postgres flattens the subquery, so
+// both reach the scan.
 //
-// The caller is responsible for appending scope.Hosts to its query args at
-// position hostsParam — the helper only owns the SQL fragment, not the args
-// list. Param-number bookkeeping stays with each query so adding the host
-// filter never shifts any existing $N indices in WHERE/ORDER/LIMIT.
+// The caller appends the matching args at position param with appendScopeArgs;
+// the helper only owns the SQL fragment, not the args list. Param-number
+// bookkeeping stays with each query so adding a filter never shifts any
+// existing $N indices in WHERE/ORDER/LIMIT.
 //
-// cols must include "hostname" (the wrapping subquery references it) when
-// the scope is non-empty. Existing call sites already project hostname for
-// the scoped tables; nothing new is required of the schema.
-func scopedSource(scope model.AnalysisScope, cols string, hostsParam int) string {
+// cols must hold every column the query reads.
+func scopedSource(scope model.AnalysisScope, cols string, param int) string {
 	base := analysisTableName(scope.Feed)
-	if scope.IsAllHosts() {
+	var where []string
+	if !scope.IsAllHosts() {
+		where = append(where, fmt.Sprintf("hostname = ANY($%d)", param))
+		param++
+	}
+	if !scope.Until.IsZero() {
+		where = append(where, fmt.Sprintf("received_at < $%d", param))
+	}
+	if len(where) == 0 {
 		return base
 	}
-	return fmt.Sprintf("(SELECT %s FROM %s WHERE hostname = ANY($%d)) AS scoped", cols, base, hostsParam)
+	return fmt.Sprintf("(SELECT %s FROM %s WHERE %s) AS scoped", cols, base, strings.Join(where, " AND "))
 }
 
-// appendHostsArg returns args extended with the scope's host list when the
-// scope is non-empty. Pairs with scopedSource so the WHERE-clause parameter
-// always lines up with what scopedSource embedded.
-func appendHostsArg(args []any, scope model.AnalysisScope) []any {
-	if scope.IsAllHosts() {
-		return args
+// appendScopeArgs returns args extended with the values scopedSource embedded
+// placeholders for, in the same order.
+func appendScopeArgs(args []any, scope model.AnalysisScope) []any {
+	if !scope.IsAllHosts() {
+		args = append(args, scope.Hosts)
 	}
-	return append(args, scope.Hosts)
+	if !scope.Until.IsZero() {
+		args = append(args, scope.Until)
+	}
+	return args
 }
 
 // eventKeyExpr returns the SQL expression that produces a stable grouping
@@ -106,7 +114,7 @@ func (s *Store) GetTopMsgIDs(ctx context.Context, scope model.AnalysisScope, sin
 		ORDER BY cnt DESC
 		LIMIT $2`, keyExpr, source, keyExpr)
 
-	rows, err := s.pool.Query(ctx, topQuery, appendHostsArg([]any{since, limit}, scope)...)
+	rows, err := s.pool.Query(ctx, topQuery, appendScopeArgs([]any{since, limit}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("top msgids query: %w", err)
 	}
@@ -145,7 +153,7 @@ func (s *Store) GetTopMsgIDs(ctx context.Context, scope model.AnalysisScope, sin
 		WHERE received_at >= $1 AND %s = ANY($2)
 		GROUP BY event_key, severity`, keyExpr, source, keyExpr)
 
-	sevRows, err := s.pool.Query(ctx, sevQuery, appendHostsArg([]any{since, keys}, scope)...)
+	sevRows, err := s.pool.Query(ctx, sevQuery, appendScopeArgs([]any{since, keys}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("severity breakdown query: %w", err)
 	}
@@ -169,7 +177,7 @@ func (s *Store) GetTopMsgIDs(ctx context.Context, scope model.AnalysisScope, sin
 	// Host distribution per key: distinct host count + the top
 	// topHostsPerMsgID contributors. The window function gives us both
 	// in one pass so we don't issue two more round trips per signature.
-	// Hosts param is $4 here (existing args: since, keys, topHostsPerMsgID).
+	// Scope params start at $4 (existing args: since, keys, topHostsPerMsgID).
 	hostSource := scopedSource(scope, "received_at, hostname, msgid, msg_pattern", 4)
 	hostQuery := fmt.Sprintf(`
 		WITH per_host AS (
@@ -188,7 +196,7 @@ func (s *Store) GetTopMsgIDs(ctx context.Context, scope model.AnalysisScope, sin
 		WHERE rn <= $3
 		ORDER BY event_key, rn`, keyExpr, hostSource, keyExpr)
 
-	hostRows, err := s.pool.Query(ctx, hostQuery, appendHostsArg([]any{since, keys, topHostsPerMsgID}, scope)...)
+	hostRows, err := s.pool.Query(ctx, hostQuery, appendScopeArgs([]any{since, keys, topHostsPerMsgID}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("msgid host distribution query: %w", err)
 	}
@@ -227,6 +235,10 @@ const topHostsPerMsgID = 3
 // occasionally repeat them verbatim).
 const eventClusterLimit = 8
 
+// clusterWindowsPerSignature keeps one chatty signature from filling the whole
+// cluster list, while still showing that it recurs.
+const clusterWindowsPerSignature = 3
+
 // GetSeverityComparison compares current period severity counts against baseline daily average.
 // The scope parameter selects which feed and (optionally) which hosts to query.
 // The baseline is filtered by the same host scope as the current window so
@@ -243,6 +255,9 @@ func (s *Store) GetSeverityComparison(ctx context.Context, scope model.AnalysisS
 		OrderBy("severity")
 	if !scope.IsAllHosts() {
 		curBuilder = curBuilder.Where(sq.Eq{"hostname": scope.Hosts})
+	}
+	if !scope.Until.IsZero() {
+		curBuilder = curBuilder.Where(sq.Lt{"received_at": scope.Until})
 	}
 	curQuery, curArgs, err := curBuilder.ToSql()
 	if err != nil {
@@ -357,7 +372,7 @@ func (s *Store) GetSeverityComparison(ctx context.Context, scope model.AnalysisS
 // because it is read exactly once (and so gets inlined); the event source is
 // repeated in the LATERAL rather than shared, per the note above.
 func topErrorHostsQuery(scope model.AnalysisScope) string {
-	// Hosts param is $3 (existing args: since, limit). The source embeds $3
+	// Scope params start at $3 (existing args: since, limit). The source embeds $3
 	// under a host scope, so it appears twice in the SQL while
 	// appendHostsArg still supplies it once — reusing a parameter across
 	// scans is fine.
@@ -394,7 +409,7 @@ func topErrorHostsQuery(scope model.AnalysisScope) string {
 // The "top msgid" per host is the most common event signature (msgid when
 // present, otherwise msg_pattern) — see eventKeyExpr.
 func (s *Store) GetTopErrorHosts(ctx context.Context, scope model.AnalysisScope, since time.Time, limit int) ([]model.HostErrorCount, error) {
-	rows, err := s.pool.Query(ctx, topErrorHostsQuery(scope), appendHostsArg([]any{since, limit}, scope)...)
+	rows, err := s.pool.Query(ctx, topErrorHostsQuery(scope), appendScopeArgs([]any{since, limit}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("top error hosts query: %w", err)
 	}
@@ -433,7 +448,7 @@ func (s *Store) GetTopErrorHosts(ctx context.Context, scope model.AnalysisScope,
 // a non-null column. The baseline side needs no `<> ”` filter — it can only
 // match a current-side key, which is already non-empty.
 func newMsgIDsQuery(scope model.AnalysisScope) string {
-	// Hosts param is $3 (existing args: since, baselineSince).
+	// Scope params start at $3 (existing args: since, baselineSince).
 	source := scopedSource(scope, "received_at, hostname, msgid, msg_pattern", 3)
 	keyExpr := eventKeyExpr(scope.Feed)
 
@@ -454,7 +469,7 @@ func newMsgIDsQuery(scope model.AnalysisScope) string {
 // the same host scope. The signature is msgid when present and msg_pattern
 // otherwise — see eventKeyExpr.
 func (s *Store) GetNewMsgIDs(ctx context.Context, scope model.AnalysisScope, since, baselineSince time.Time) ([]string, error) {
-	rows, err := s.pool.Query(ctx, newMsgIDsQuery(scope), appendHostsArg([]any{since, baselineSince}, scope)...)
+	rows, err := s.pool.Query(ctx, newMsgIDsQuery(scope), appendScopeArgs([]any{since, baselineSince}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("new msgids query: %w", err)
 	}
@@ -466,74 +481,59 @@ func (s *Store) GetNewMsgIDs(ctx context.Context, scope model.AnalysisScope, sin
 	return msgids, nil
 }
 
-// eventClustersQuery builds the GetEventClusters SQL. The outer subquery
-// picks the busiest buckets and counts their distinct hosts and signatures;
-// each list is then read from that bucket alone, ranked by event count with
-// the name as tiebreak, so the hosts that logged most stay in view; a
-// name-sorted list would show whichever names sort first. Each scan repeats
-// the source with its own time predicate, per the note above.
+// eventClustersQuery builds the GetEventClusters SQL: events counted per
+// window, signature and host, then grouped to the windows in which at least
+// two hosts sent the same signature. Hosts are listed by event count with the
+// name as tiebreak, so the ones that logged most stay in view.
 func eventClustersQuery(scope model.AnalysisScope) string {
-	// Hosts param is $4 (existing args: since, interval, nameLimit).
+	// Scope params start at $4 (existing args: since, interval, nameLimit).
 	source := scopedSource(scope, "received_at, hostname, msgid, msg_pattern", 4)
 	keyExpr := eventKeyExpr(scope.Feed)
-	// The first bucket can start before $1, so the per-bucket scans keep the
-	// window bound as well.
-	inBucket := "received_at >= $1 AND received_at >= top.bucket AND received_at < top.bucket + $2::interval"
 
 	return fmt.Sprintf(`
-		SELECT top.bucket, top.host_count, top.msgid_count, top.total,
-		       ARRAY(
-		           SELECT hostname
-		           FROM %[2]s
-		           WHERE %[4]s
-		           GROUP BY hostname
-		           ORDER BY count(*) DESC, hostname
-		           LIMIT $3
-		       ) AS hosts,
-		       ARRAY(
-		           SELECT %[1]s AS event_key
-		           FROM %[2]s
-		           WHERE %[4]s AND %[1]s <> ''
-		           GROUP BY event_key
-		           ORDER BY count(*) DESC, event_key
-		           LIMIT $3
-		       ) AS msgids
+		SELECT bucket, host_count, total, hosts, event_key
 		FROM (
-			SELECT time_bucket($2::interval, received_at) AS bucket,
-			       count(DISTINCT hostname) AS host_count,
-			       count(DISTINCT %[1]s) FILTER (WHERE %[1]s <> '') AS msgid_count,
-			       count(*) AS total
-			FROM %[2]s
-			WHERE received_at >= $1
-			GROUP BY bucket
-			HAVING count(DISTINCT hostname) > 1
-			ORDER BY total DESC
-			LIMIT %[3]d
-		) top
-		ORDER BY top.total DESC`, keyExpr, source, eventClusterLimit, inBucket)
+			SELECT bucket, event_key,
+			       count(*) AS host_count,
+			       SUM(cnt)::bigint AS total,
+			       (array_agg(hostname ORDER BY cnt DESC, hostname))[1:$3] AS hosts,
+			       ROW_NUMBER() OVER (PARTITION BY event_key ORDER BY SUM(cnt) DESC, bucket) AS rn
+			FROM (
+				SELECT time_bucket($2::interval, received_at) AS bucket,
+				       %[1]s AS event_key, hostname, count(*) AS cnt
+				FROM %[2]s
+				WHERE received_at >= $1 AND %[1]s <> ''
+				GROUP BY 1, 2, 3
+			) per_host
+			GROUP BY bucket, event_key
+			HAVING count(*) > 1
+		) clusters
+		WHERE rn <= %[3]d
+		ORDER BY total DESC, bucket, event_key
+		LIMIT %[4]d`, keyExpr, source, clusterWindowsPerSignature, eventClusterLimit)
 }
 
-// GetEventClusters returns time windows where events from multiple hosts overlap.
-// The scope parameter selects which feed and (optionally) which hosts to
-// query. Note: the analyzer skips this query when the scope already restricts
-// to specific hosts ("clusters across hosts" is degenerate under a narrow
-// scope), but the method honors the filter for direct callers.
-// Cluster signatures use the same msgid-or-msg_pattern fallback as the rest
-// of the analyzer (see eventKeyExpr), so srvlog clusters surface even when
-// the underlying rows have no RFC 5424 MSGID.
+// GetEventClusters returns the busiest time windows in which several hosts
+// sent the same event signature. The scope parameter selects which feed and
+// (optionally) which hosts to query. Note: the analyzer skips this query when
+// the scope already restricts to specific hosts ("clusters across hosts" is
+// degenerate under a narrow scope), but the method honors the filter for
+// direct callers. Signatures use the same msgid-or-msg_pattern fallback as the
+// rest of the analyzer (see eventKeyExpr), so srvlog clusters surface even
+// when the underlying rows have no RFC 5424 MSGID.
 //
-// Each cluster lists at most nameLimit hosts and nameLimit signatures, the
-// busiest first; HostCount and MsgIDCount carry the full distinct counts.
+// Each cluster lists at most nameLimit hosts, the busiest first.
 func (s *Store) GetEventClusters(ctx context.Context, scope model.AnalysisScope, since time.Time, windowMinutes, nameLimit int) ([]model.EventCluster, error) {
 	interval := fmt.Sprintf("%d minutes", windowMinutes)
-	rows, err := s.pool.Query(ctx, eventClustersQuery(scope), appendHostsArg([]any{since, interval, nameLimit}, scope)...)
+	rows, err := s.pool.Query(ctx, eventClustersQuery(scope), appendScopeArgs([]any{since, interval, nameLimit}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("event clusters query: %w", err)
 	}
 
 	clusters, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.EventCluster, error) {
-		var c model.EventCluster
-		err := row.Scan(&c.Bucket, &c.HostCount, &c.MsgIDCount, &c.Total, &c.Hosts, &c.MsgIDs)
+		c := model.EventCluster{MsgIDs: make([]string, 1), MsgIDCount: 1}
+		err := row.Scan(&c.Bucket, &c.HostCount, &c.Total, &c.Hosts, &c.MsgIDs[0])
+		c.Bucket = c.Bucket.UTC() // the prompt labels it UTC; pgx returns local time
 		return c, err
 	})
 	if err != nil {
@@ -562,7 +562,7 @@ func (s *Store) GetMsgIDSamples(ctx context.Context, scope model.AnalysisScope, 
 		return out, nil
 	}
 
-	// Hosts param is $4 (existing args: since, keys, perKeyLimit).
+	// Scope params start at $4 (existing args: since, keys, perKeyLimit).
 	source := scopedSource(scope, "received_at, hostname, severity, message, msgid, msg_pattern", 4)
 	keyExpr := eventKeyExpr(scope.Feed)
 
@@ -583,7 +583,7 @@ func (s *Store) GetMsgIDSamples(ctx context.Context, scope model.AnalysisScope, 
 		WHERE rn <= $3
 		ORDER BY event_key, rn`, keyExpr, sampleMessageMaxLen, source, keyExpr)
 
-	rows, err := s.pool.Query(ctx, query, appendHostsArg([]any{since, keys, perKeyLimit}, scope)...)
+	rows, err := s.pool.Query(ctx, query, appendScopeArgs([]any{since, keys, perKeyLimit}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("msgid samples query: %w", err)
 	}
@@ -595,6 +595,7 @@ func (s *Store) GetMsgIDSamples(ctx context.Context, scope model.AnalysisScope, 
 		if err := rows.Scan(&key, &sm.Hostname, &sm.ReceivedAt, &sm.Severity, &sm.Message); err != nil {
 			return nil, fmt.Errorf("scan msgid sample: %w", err)
 		}
+		sm.ReceivedAt = sm.ReceivedAt.UTC() // the prompt labels sample times UTC
 		out[key] = append(out[key], sm)
 	}
 	return out, rows.Err()
@@ -610,7 +611,7 @@ func (s *Store) GetTopPrograms(ctx context.Context, scope model.AnalysisScope, s
 	if scope.Feed == feedNetlog {
 		return nil, nil
 	}
-	// Hosts param is $3 (existing args: since, limit). hostname is projected
+	// Scope params start at $3 (existing args: since, limit). hostname is projected
 	// so the optional host filter has a column to reference.
 	source := scopedSource(scope, "received_at, hostname, programname, severity", 3)
 
@@ -624,7 +625,7 @@ func (s *Store) GetTopPrograms(ctx context.Context, scope model.AnalysisScope, s
 		ORDER BY cnt DESC
 		LIMIT $2`, source)
 
-	rows, err := s.pool.Query(ctx, topQuery, appendHostsArg([]any{since, limit}, scope)...)
+	rows, err := s.pool.Query(ctx, topQuery, appendScopeArgs([]any{since, limit}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("top programs query: %w", err)
 	}
@@ -660,7 +661,7 @@ func (s *Store) GetTopPrograms(ctx context.Context, scope model.AnalysisScope, s
 		WHERE received_at >= $1 AND programname = ANY($2)
 		GROUP BY programname, severity`, source)
 
-	sevRows, err := s.pool.Query(ctx, sevQuery, appendHostsArg([]any{since, names}, scope)...)
+	sevRows, err := s.pool.Query(ctx, sevQuery, appendScopeArgs([]any{since, names}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("program severity breakdown query: %w", err)
 	}
@@ -687,7 +688,7 @@ func (s *Store) GetTopFacilities(ctx context.Context, scope model.AnalysisScope,
 	if scope.Feed == feedNetlog {
 		return nil, nil
 	}
-	// Hosts param is $3 (existing args: since, limit). hostname is projected
+	// Scope params start at $3 (existing args: since, limit). hostname is projected
 	// so the optional host filter has a column to reference.
 	source := scopedSource(scope, "received_at, hostname, facility, severity", 3)
 
@@ -701,7 +702,7 @@ func (s *Store) GetTopFacilities(ctx context.Context, scope model.AnalysisScope,
 		ORDER BY cnt DESC
 		LIMIT $2`, source)
 
-	rows, err := s.pool.Query(ctx, query, appendHostsArg([]any{since, limit}, scope)...)
+	rows, err := s.pool.Query(ctx, query, appendScopeArgs([]any{since, limit}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("top facilities query: %w", err)
 	}
@@ -733,6 +734,7 @@ func (s *Store) GetVolumeTimeline(ctx context.Context, scope model.AnalysisScope
 		return nil, nil
 	}
 	interval := fmt.Sprintf("%d minutes", bucketMinutes)
+	scope.Until = time.Time{} // until is a parameter here
 
 	var query string
 	switch {
@@ -750,7 +752,7 @@ func (s *Store) GetVolumeTimeline(ctx context.Context, scope model.AnalysisScope
 			GROUP BY b
 			ORDER BY b`, caSource)
 	default:
-		// Hosts param is $4 (existing args: interval, since, until).
+		// Scope params start at $4 (existing args: interval, since, until).
 		source := scopedSource(scope, "received_at, hostname, severity", 4)
 		query = fmt.Sprintf(`
 			SELECT time_bucket($1::interval, received_at) AS b,
@@ -762,7 +764,7 @@ func (s *Store) GetVolumeTimeline(ctx context.Context, scope model.AnalysisScope
 			ORDER BY b`, source)
 	}
 
-	rows, err := s.pool.Query(ctx, query, appendHostsArg([]any{interval, since, until}, scope)...)
+	rows, err := s.pool.Query(ctx, query, appendScopeArgs([]any{interval, since, until}, scope)...)
 	if err != nil {
 		return nil, fmt.Errorf("volume timeline query: %w", err)
 	}
@@ -770,6 +772,7 @@ func (s *Store) GetVolumeTimeline(ctx context.Context, scope model.AnalysisScope
 	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.AnalysisVolumeBucket, error) {
 		var b model.AnalysisVolumeBucket
 		err := row.Scan(&b.Bucket, &b.Total, &b.ErrorCount)
+		b.Bucket = b.Bucket.UTC() // the prompt labels these UTC; pgx returns local time
 		return b, err
 	})
 	if err != nil {
@@ -833,9 +836,8 @@ func (s *Store) knownMetaValues(ctx context.Context, cacheTable, column string, 
 }
 
 // ListAnalysisHostEntries returns hostname + last_seen rows for the analysis
-// picker: at most metaLimit hosts from the meta cache (every hostname that
-// has logged on the feed within its retention), narrowed by search as
-// metaSearch describes. last_seen comes from a LEFT JOIN against the hourly
+// picker: the hosts metaPick selects from the meta cache (every hostname that
+// has logged on the feed within its retention). last_seen comes from a LEFT JOIN against the hourly
 // continuous aggregate so a host appears even when it has no recent activity
 // (LastSeen is nil in that case).
 func (s *Store) ListAnalysisHostEntries(ctx context.Context, feed, search string) ([]model.AnalysisHostEntry, error) {
@@ -848,20 +850,17 @@ func (s *Store) ListAnalysisHostEntries(ctx context.Context, feed, search string
 	default:
 		return nil, nil
 	}
-	where, order, args := metaSearch("mc.value", search, nil)
-	args = append(args, metaLimit)
-	//nolint:gosec // table names are hardcoded literals; where and order hold only placeholders.
+	from, order, args := metaPick(cacheTable, "hostname", search)
+	//nolint:gosec // table names are hardcoded literals; from and order hold only placeholders.
 	query := fmt.Sprintf(`
 		SELECT mc.value AS hostname, ls.last_seen
-		FROM %s mc
+		FROM %s
 		LEFT JOIN (
 			SELECT hostname, MAX(bucket) AS last_seen
 			FROM %s
 			GROUP BY hostname
 		) ls ON ls.hostname = mc.value
-		WHERE mc.column_name = 'hostname'%s
-		ORDER BY %s
-		LIMIT $%d`, cacheTable, analysisAggregateSource(feed), where, order, len(args))
+		ORDER BY %s`, from, analysisAggregateSource(feed), order)
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {

@@ -194,10 +194,18 @@ type applogData struct {
 func (a *Analyzer) gatherAppLog(ctx context.Context, scope model.AnalysisScope, period time.Duration, periodEnd time.Time) (applogData, error) {
 	caps := a.cfg.AppLog.withDefaults()
 	// The hourly aggregate cannot split an hour, so the whole applog window
-	// starts on one. Raw-row and aggregate queries then cover the same rows,
+	// starts on one and ends on one, or now if that is sooner. Raw-row and
+	// aggregate queries then cover the same rows,
 	// a service that starts or stops inside the first partial hour is
 	// classified correctly, and per-day rates use the window actually read.
 	periodStart := periodEnd.Add(-period).Truncate(time.Hour)
+	if end := periodEnd.Truncate(time.Hour); end.Before(periodEnd) {
+		periodEnd = end.Add(time.Hour)
+		if now := time.Now().UTC().Truncate(time.Minute); now.Before(periodEnd) {
+			periodEnd = now
+		}
+	}
+	scope.Until = periodEnd
 	baselineStart := periodStart.Add(-applogBaseline)
 	periodDays := periodEnd.Sub(periodStart).Hours() / 24
 	scoped := !scope.IsAllServices()
@@ -267,7 +275,7 @@ func (a *Analyzer) gatherAppLog(ctx context.Context, scope model.AnalysisScope, 
 		rankedNames[i] = r.Service
 	}
 	a.logger.Info("gathering applog top templates", "services", len(rankedNames))
-	templates, err := a.store.GetAppLogTopTemplates(ctx, periodStart, rankedNames,
+	templates, err := a.store.GetAppLogTopTemplates(ctx, periodStart, periodEnd, rankedNames,
 		caps.ErrorTemplatesPerService, caps.WarnTemplatesPerService)
 	if err != nil {
 		return data, err
@@ -280,7 +288,7 @@ func (a *Analyzer) gatherAppLog(ctx context.Context, scope model.AnalysisScope, 
 	a.logger.Info("gathering applog template samples", "keys", len(keys))
 	samples, err := bestEffort(ctx, a.logger, data.Unavailable, unavailableSamples,
 		func() (map[model.AppLogTemplateKey]model.AppLogSample, error) {
-			return a.store.GetAppLogTemplateSamples(ctx, periodStart, keys, caps.SampleMsgChars)
+			return a.store.GetAppLogTemplateSamples(ctx, periodStart, periodEnd, keys, caps.SampleMsgChars)
 		})
 	if err != nil {
 		return data, err
@@ -299,17 +307,8 @@ func (a *Analyzer) gatherAppLog(ctx context.Context, scope model.AnalysisScope, 
 	if err != nil {
 		return data, err
 	}
-	if len(data.VolumeTimeline) > 0 {
-		totals := make([]int64, len(data.VolumeTimeline))
-		errs := make([]int64, len(data.VolumeTimeline))
-		for i, b := range data.VolumeTimeline {
-			totals[i] = b.Total
-			errs[i] = b.ErrorCount
-		}
-		data.VolumeSparkline = sparkline(totals)
-		data.ErrorSparkline = sparkline(errs)
-		data.VolumePeaks = topPeakBuckets(data.VolumeTimeline, 3, peakTimeFormat(bucketMinutes))
-	}
+	data.VolumeSparkline, data.ErrorSparkline = sparklines(data.VolumeTimeline, periodStart, periodEnd, bucketMinutes)
+	data.VolumePeaks = topPeakBuckets(data.VolumeTimeline, 3, peakTimeFormat(bucketMinutes))
 
 	a.logger.Info("gathering applog hygiene facts")
 	data.Hygiene, err = bestEffort(ctx, a.logger, data.Unavailable, unavailableHygiene,

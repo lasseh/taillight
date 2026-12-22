@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/lasseh/taillight/internal/auth"
 	"github.com/lasseh/taillight/internal/model"
 	oidcauth "github.com/lasseh/taillight/internal/oidc"
+	"github.com/lasseh/taillight/internal/postgres"
 )
 
 func TestSafeRedirectPath(t *testing.T) {
@@ -68,21 +70,25 @@ func TestOIDCCallbackLocationStaysOnOrigin(t *testing.T) {
 		RedirectURL:  "http://taillight.test/api/v1/auth/oidc/callback",
 	}, slog.New(slog.DiscardHandler))
 	user := model.User{ID: pgtype.UUID{Bytes: [16]byte{2}, Valid: true}, Username: "dana", AuthSource: auth.SourceOIDC, IsActive: true}
-	h := NewAuthHandler(&mockAuthStore{user: user}, nil, provider, false)
+	store := &mockAuthStore{user: user}
+	h := NewAuthHandler(store, nil, provider, false)
 
 	tests := []struct {
-		name     string
-		redirect string
-		want     string
+		name       string
+		redirect   string
+		sessionErr error // from CreateSession; no session cookie is set
+		want       string
 	}{
 		{name: "path with query preserved", redirect: "/netlog?host=a", want: "/netlog?host=a"},
 		{name: "dot segment before backslash", redirect: "/./\\other.example/", want: "/"},
 		{name: "parent segment before backslash", redirect: "/x/../\\other.example/", want: "/"},
 		{name: "tab after first slash", redirect: "/\t/other.example/", want: "/"},
 		{name: "scheme-relative", redirect: "//other.example/", want: "/"},
+		{name: "account changed holder", redirect: "/netlog", sessionErr: postgres.ErrHolderChanged, want: "/login?error=" + oidcErrFailed},
 	}
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			store.sessionErr = tt.sessionErr
 			// One client IP per case keeps the shared login rate limiter
 			// from tripping here or in later tests.
 			remote := fmt.Sprintf("192.0.2.%d:40000", 10+i)
@@ -114,8 +120,17 @@ func TestOIDCCallbackLocationStaysOnOrigin(t *testing.T) {
 			if got := cb.Header().Get("Location"); got != tt.want {
 				t.Errorf("callback Location = %q, want %q", got, tt.want)
 			}
+			if got, want := setsSessionCookie(cb), tt.sessionErr == nil; got != want {
+				t.Errorf("callback sets a session cookie = %v, want %v", got, want)
+			}
 		})
 	}
+}
+
+func setsSessionCookie(rec *httptest.ResponseRecorder) bool {
+	return slices.ContainsFunc(rec.Result().Cookies(), func(c *http.Cookie) bool {
+		return c.Name == sessionCookieName && c.Value != ""
+	})
 }
 
 // serveWithClientIP runs handler on a GET to target from the given remote

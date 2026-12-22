@@ -124,7 +124,7 @@ func storeKey(t *testing.T, authStore *postgres.AuthStore, username string, isAd
 	if err != nil {
 		t.Fatalf("GenerateAPIKey: %v", err)
 	}
-	if _, err := authStore.CreateAPIKey(ctx, u.ID.Bytes, username+"-key", hash, prefix, scopes, nil); err != nil {
+	if _, err := authStore.CreateAPIKey(ctx, u, username+"-key", hash, prefix, scopes, nil); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
 	return u, key

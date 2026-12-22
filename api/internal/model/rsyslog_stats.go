@@ -17,6 +17,7 @@ type RsyslogStatsSummary struct {
 	FilterRate       float64                 `json:"filter_rate"`
 	FailureRate      float64                 `json:"failure_rate"`
 	IngestRate       float64                 `json:"ingest_rate"`
+	LatestAt         *time.Time              `json:"latest_at"` // newest record in the range, nil without any
 	Components       []RsyslogStatsComponent `json:"components"`
 }
 

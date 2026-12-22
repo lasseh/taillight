@@ -9,8 +9,9 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 # Maps Python log levels to Taillight levels.
 _LEVEL_MAP = {
@@ -30,21 +31,86 @@ _BACKOFF_INITIAL = 1.0  # seconds
 _BACKOFF_MAX = 60.0  # seconds
 _BACKOFF_MULTIPLIER = 2.0
 
-# The ingest API's per-entry cap on the msg field (64 KB). Messages longer
-# than this are truncated client-side so one oversized entry cannot make the
-# server reject the whole batch.
+# The ingest API's limits. It rejects the whole batch if one entry is over, so
+# every entry is made to fit before it is queued.
+_MAX_BATCH = 1000
 _MAX_MSG_BYTES = 64 * 1024
+_MAX_ATTRS_BYTES = 64 * 1024
+_MAX_SOURCE_BYTES = 256
+_MAX_SERVICE_BYTES = 128
+_MAX_COMPONENT_BYTES = 128
+_MAX_HOST_BYTES = 256
+# A request stops growing at 4 MB. The API refuses a body over 5 MB.
+_REQUEST_BYTES = 4 * 1024 * 1024
+
+# How much of a traceback is kept. The rest of the attrs budget is for extras.
+_MAX_TRACE_BYTES = 32 * 1024
+
 _TRUNCATION_SUFFIX = "…[truncated]"
 
 
-def _truncate_msg(msg: str) -> str:
-    """Cap msg at the server's 64 KB byte limit, marking the cut with a suffix."""
-    raw = msg.encode("utf-8")
-    if len(raw) <= _MAX_MSG_BYTES:
-        return msg
-    cut = raw[: _MAX_MSG_BYTES - len(_TRUNCATION_SUFFIX.encode("utf-8"))]
-    # errors="ignore" drops a trailing partial character at the cut point.
-    return cut.decode("utf-8", errors="ignore") + _TRUNCATION_SUFFIX
+def _encode(value: object) -> bytes:
+    """Encode value as JSON the API accepts. Unknown types become strings."""
+    text = json.dumps(value, default=str, ensure_ascii=False, allow_nan=False)
+    return text.encode("utf-8", "replace")
+
+
+def _head(text: str, limit: int) -> str:
+    """Cap text at limit bytes, marking the cut at the end with a suffix."""
+    raw = text.encode("utf-8", "replace")
+    if len(raw) <= limit:
+        return text
+    cut = raw[: limit - len(_TRUNCATION_SUFFIX.encode("utf-8"))]
+    # errors="ignore" drops a partial character at the cut point.
+    return cut.decode("utf-8", "ignore") + _TRUNCATION_SUFFIX
+
+
+def _tail(text: str, limit: int) -> str:
+    """Cap text at limit bytes, keeping the end of it."""
+    raw = text.encode("utf-8", "replace")
+    if len(raw) <= limit:
+        return text
+    return "…" + raw[len(raw) - limit + len("…".encode()) :].decode("utf-8", "ignore")
+
+
+def _encodable(value: object) -> object:
+    """Return value, or its str() if it cannot be written as JSON (NaN, a loop)."""
+    try:
+        _encode(value)
+        return value
+    except (TypeError, ValueError, RecursionError):
+        return str(value)
+
+
+def _attrs(record: logging.LogRecord) -> dict:
+    """Collect the extra= fields, the traceback and the stack of a record."""
+    attrs = {k: v for k, v in record.__dict__.items() if k not in _RESERVED}
+    trace = {}
+    if record.exc_info and record.exc_info[0]:
+        text = logging.Formatter().formatException(record.exc_info)
+        # The end names the error and the line that raised it.
+        trace["exception"] = _tail(text, _MAX_TRACE_BYTES)
+    elif record.stack_info:
+        trace["stack"] = _tail(record.stack_info, _MAX_TRACE_BYTES)
+    try:
+        size = len(_encode({**attrs, **trace}))
+    except (TypeError, ValueError, RecursionError):
+        attrs = {k: _encodable(v) for k, v in attrs.items()}
+        size = len(_encode({**attrs, **trace}))
+    if size > _MAX_ATTRS_BYTES:
+        attrs = {"_attrs_dropped_bytes": size}
+    return {**attrs, **trace}
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """Treat a redirect as an error.
+
+    Following one would repeat the request as a GET without the logs, and send
+    the API key to wherever it points.
+    """
+
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 
 class TaillightHandler(logging.Handler):
@@ -56,15 +122,19 @@ class TaillightHandler(logging.Handler):
     If the queue is full, new entries are silently dropped (non-blocking).
 
     After construction the handler never raises exceptions to the caller and
-    never blocks the application. If Taillight is unreachable, entries are
-    dropped and a warning is printed to stderr on the first failure.
+    never blocks the application. A batch that fails is sent once more after a
+    pause, unless the server refused its content, and is dropped if that fails
+    too. A warning is printed to stderr on the first failure.
 
-    ``service`` is required — the ingest API rejects entries without one, so
-    an empty service raises ``ValueError`` at construction. ``host`` defaults
-    to ``socket.gethostname()``; if that is empty too, construction raises
-    ``ValueError`` for the same reason. Messages longer
-    than the server's 64 KB cap are truncated (marked with ``…[truncated]``)
-    rather than letting the server reject the whole batch.
+    Construction raises ``ValueError`` for what could never be delivered: an
+    ``endpoint`` that is not an http(s) URL, an empty ``service`` or ``host``
+    (``host`` defaults to ``socket.gethostname()``), or a ``service``,
+    ``component`` or ``host`` over the server's length limit.
+
+    The traceback of ``logger.exception()`` is sent as the ``exception`` attr.
+    Messages over 64 KB are truncated (marked with ``…[truncated]``) and attrs
+    over 64 KB are replaced by ``_attrs_dropped_bytes``, rather than letting
+    the server reject the whole batch.
     """
 
     def __init__(
@@ -79,34 +149,36 @@ class TaillightHandler(logging.Handler):
         buffer_size: int = 1024,
         timeout: float = 5.0,
     ):
-        if not service:
-            # Raised before super().__init__() so a rejected handler is never
-            # registered with the logging module.
-            raise ValueError(
-                "service is required: the ingest API rejects entries with an empty service"
-            )
-        # Resolved before super().__init__() for the same reason.
+        # Checked before super().__init__() so a rejected handler is never
+        # registered with the logging module.
+        url = urlsplit(endpoint)
+        if url.scheme not in ("http", "https") or not url.netloc:
+            raise ValueError("endpoint must be a full URL starting with http:// or https://")
         host = host or socket.gethostname()
-        if not host:
-            raise ValueError(
-                "host is required: the ingest API rejects entries with an empty host, "
-                "and the system hostname is empty"
-            )
+        for name, value, limit in (
+            ("service", service, _MAX_SERVICE_BYTES),
+            ("host", host, _MAX_HOST_BYTES),
+            ("component", component, _MAX_COMPONENT_BYTES),
+        ):
+            if not value and name != "component":
+                raise ValueError(f"{name} is required: the ingest API rejects entries without one")
+            if len(value.encode("utf-8", "replace")) > limit:
+                raise ValueError(f"{name} is too long: the ingest API allows {limit} bytes")
         super().__init__()
         self.endpoint = endpoint
         self.api_key = api_key
         self.service = service
         self.component = component
         self.host = host
-        self.batch_size = batch_size
+        self.batch_size = max(1, min(batch_size, _MAX_BATCH))
         self.flush_interval = flush_interval
         self.timeout = timeout
-        self._queue: queue.Queue[dict | None] = queue.Queue(maxsize=buffer_size)
+        self._opener = build_opener(_NoRedirect)
+        self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=buffer_size)
+        self._unsent: list[bytes] = []  # left by the thread for shutdown()
         self._shutdown_event = threading.Event()
         self._dropped = 0
         self._send_failed = 0
-        self._consecutive_failures = 0
-        self._backoff_until = 0.0
         self._warned = False
         self._is_shut_down = False
         self._lock = threading.Lock()
@@ -120,22 +192,23 @@ class TaillightHandler(logging.Handler):
             entry: dict[str, object] = {
                 "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
                 "level": _LEVEL_MAP.get(record.levelno, "INFO"),
-                "msg": _truncate_msg(record.getMessage()),
+                "msg": _head(record.getMessage(), _MAX_MSG_BYTES) or "(empty)",
                 "service": self.service,
                 "host": self.host,
             }
             if self.component:
                 entry["component"] = self.component
             if record.pathname and record.lineno:
-                entry["source"] = f"{record.pathname}:{record.lineno}"
+                entry["source"] = _tail(f"{record.pathname}:{record.lineno}", _MAX_SOURCE_BYTES)
+            attrs = _attrs(record)
+            if attrs:
+                entry["attrs"] = attrs
 
-            # Extract user-supplied extra= fields into attrs.
-            extras = {k: v for k, v in record.__dict__.items() if k not in _RESERVED}
-            if extras:
-                entry["attrs"] = extras
-
+            # Encoded here, so that later changes to a logged object do not
+            # show and one entry that fails takes no other with it.
+            encoded = _encode(entry)
             try:
-                self._queue.put_nowait(entry)
+                self._queue.put_nowait(encoded)
             except queue.Full:
                 with self._lock:
                     self._dropped += 1
@@ -143,80 +216,78 @@ class TaillightHandler(logging.Handler):
             self.handleError(record)
 
     def _run(self) -> None:
-        """Background loop: drain the queue and flush in batches."""
-        batch: list[dict] = []
+        """Background loop: collect entries and send them in batches."""
+        batch: list[bytes] = []
+        delay = _BACKOFF_INITIAL
         while not self._shutdown_event.is_set():
-            try:
-                # Respect backoff: sleep until backoff expires or shutdown.
-                now = time.monotonic()
-                with self._lock:
-                    wait_until = self._backoff_until
-                if wait_until > now:
-                    delay = min(wait_until - now, self.flush_interval)
-                    self._shutdown_event.wait(timeout=delay)
-                    if self._shutdown_event.is_set():
-                        break
-
-                deadline = time.monotonic() + self.flush_interval
-                while len(batch) < self.batch_size:
-                    remaining = max(0, deadline - time.monotonic())
-                    try:
-                        entry = self._queue.get(timeout=remaining)
-                        if entry is None:  # Shutdown sentinel.
-                            break
-                        batch.append(entry)
-                    except queue.Empty:
-                        break
-                if batch:
-                    self._flush(batch)
-                    batch = []
-            except Exception:
-                # Never let the background thread die.
+            resend = bool(batch)
+            batch = batch or self._collect(self.flush_interval)
+            if not batch:
+                continue
+            error, retryable = self._post(batch)
+            if not error:
                 batch = []
+                delay = _BACKOFF_INITIAL
+                continue
+            if resend or not retryable:
+                self._lose(batch)
+                batch = []
+            self._shutdown_event.wait(delay)
+            delay = min(delay * _BACKOFF_MULTIPLIER, _BACKOFF_MAX)
+        self._unsent = batch
 
-    def _flush(self, batch: list[dict]) -> None:
-        """POST a batch of log entries to the ingest endpoint."""
-        try:
-            body = json.dumps({"logs": batch}, default=str).encode("utf-8")
-        except Exception:
-            # If serialization still fails somehow, drop the batch.
-            with self._lock:
-                self._send_failed += 1
-            return
+    def _collect(self, wait: float) -> "list[bytes]":
+        """Take the next batch off the queue, waiting at most wait seconds."""
+        batch: list[bytes] = []
+        size = 0
+        deadline = time.monotonic() + wait
+        while len(batch) < self.batch_size and size < _REQUEST_BYTES:
+            try:
+                entry = self._queue.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                break
+            if entry is None:  # Shutdown sentinel.
+                break
+            batch.append(entry)
+            size += len(entry)
+        return batch
 
-        req = Request(self.endpoint, data=body, method="POST")
+    def _post(self, batch: "list[bytes]") -> "tuple[str, bool]":
+        """Send a batch. Returns the error, or "", and if a resend can help."""
+        req = Request(self.endpoint, data=b'{"logs":[' + b",".join(batch) + b"]}", method="POST")
         req.add_header("Content-Type", "application/json")
         if self.api_key:
             req.add_header("Authorization", f"Bearer {self.api_key}")
+        retryable = True
         try:
-            with urlopen(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=self.timeout) as resp:
                 resp.read()
-            # Success: reset backoff.
-            with self._lock:
-                self._consecutive_failures = 0
-                self._backoff_until = 0.0
+            return "", False
         except HTTPError as exc:
-            self._handle_send_error(f"HTTP {exc.code}")
-        except (URLError, OSError) as exc:
-            self._handle_send_error(str(exc))
+            exc.close()
+            error = f"HTTP {exc.code}"
+            # The API also answers 401 while it cannot look the key up.
+            retryable = exc.code >= 500 or exc.code in (401, 408, 429)
+        except OSError as exc:
+            error = str(exc)
+        except Exception as exc:
+            error = type(exc).__name__  # The text can hold the API key.
+        self._warn_once(error)
+        return error, retryable
 
-    def _handle_send_error(self, reason: str) -> None:
-        """Record a send failure, apply backoff, and warn once on stderr."""
+    def _lose(self, batch: "list[bytes]") -> None:
         with self._lock:
-            self._send_failed += 1
-            self._consecutive_failures += 1
-            delay = min(
-                _BACKOFF_INITIAL * (_BACKOFF_MULTIPLIER ** (self._consecutive_failures - 1)),
-                _BACKOFF_MAX,
-            )
-            self._backoff_until = time.monotonic() + delay
-            if not self._warned:
-                self._warned = True
-                print(
-                    f"taillight-sdk: first send failure ({reason}), "
-                    f"will retry with backoff — check endpoint and API key",
-                    file=sys.stderr,
-                )
+            self._send_failed += len(batch)
+
+    def _warn_once(self, reason: str) -> None:
+        if self._warned:
+            return
+        self._warned = True
+        print(
+            f"taillight-sdk: first send failure ({reason}), "
+            f"will retry with backoff — check endpoint and API key",
+            file=sys.stderr,
+        )
 
     def close(self) -> None:
         """Called by logging.shutdown(). Flushes and stops the background thread."""
@@ -236,17 +307,15 @@ class TaillightHandler(logging.Handler):
         except queue.Full:
             pass
         self._thread.join(timeout=timeout)
-        # Drain anything left in the queue.
-        remaining: list[dict] = []
-        while not self._queue.empty():
-            try:
-                entry = self._queue.get_nowait()
-                if entry is not None:
-                    remaining.append(entry)
-            except queue.Empty:
-                break
-        if remaining:
-            self._flush(remaining)
+        # Send what is left. After one failure the rest is only counted, so
+        # that a server that is away does not hold up the exit.
+        error = ""
+        batch = self._unsent or self._collect(0)
+        while batch:
+            error = error or self._post(batch)[0]
+            if error:
+                self._lose(batch)
+            batch = self._collect(0)
 
     @property
     def dropped(self) -> int:
@@ -256,6 +325,6 @@ class TaillightHandler(logging.Handler):
 
     @property
     def send_failed(self) -> int:
-        """Number of batch sends that failed."""
+        """Number of entries that could not be delivered."""
         with self._lock:
             return self._send_failed

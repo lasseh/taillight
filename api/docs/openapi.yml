@@ -11,13 +11,15 @@ info:
     route groups:
 
     - `none` — public, no authentication.
-    - `authenticated` — any valid session or API key (no specific scope).
     - `session` — a session only; every API key gets 403.
+    - `admin-session` — an admin's session only; every API key gets 403.
     - `session-or-admin` — any session, or an API key that holds the `admin`
       grant (see `admin`); other API keys get 403.
     - `read` — all GET/stream/export endpoints. Only enforced when
       `auth_read_endpoints` is enabled; sessions always hold this scope,
-      API keys need the `read` scope.
+      API keys need the `read` scope. `GET /auth/me` and `GET /auth/keys`
+      enforce it whether or not that setting is on. With authentication
+      disabled, `/auth/me` answers with the anonymous user.
     - `ingest` — the applog ingest endpoint (API key with `ingest` scope,
       or any session).
     - `admin` — write operations. Sessions require the user's admin flag;
@@ -143,6 +145,14 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "503":
+          description: >-
+            The LDAP directory is not answering (`directory_unavailable`) and
+            no local account matches
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /auth/logout:
     post:
@@ -217,7 +227,7 @@ paths:
   /auth/me:
     get:
       operationId: me
-      x-required-scope: authenticated
+      x-required-scope: read
       tags: [Auth]
       summary: Current user info
       responses:
@@ -229,6 +239,8 @@ paths:
                 $ref: "#/components/schemas/UserResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/AuthUnavailable"
 
@@ -297,7 +309,7 @@ paths:
   /auth/keys:
     get:
       operationId: listKeys
-      x-required-scope: authenticated
+      x-required-scope: read
       tags: [Auth]
       summary: List API keys (all users, with owner)
       responses:
@@ -312,6 +324,8 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/APIKeyInfo"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     post:
       operationId: createKey
       x-required-scope: session
@@ -319,7 +333,8 @@ paths:
       summary: Create API key
       description: |
         Sessions only; an API key cannot create keys. The new key belongs to
-        the session user and may hold only scopes that user holds.
+        the session user and may hold only scopes that user holds. A 401 can
+        also mean that the account changed holder during the request.
       requestBody:
         required: true
         content:
@@ -341,6 +356,8 @@ paths:
                     $ref: "#/components/schemas/APIKeyInfo"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
 
@@ -370,7 +387,7 @@ paths:
   /auth/users:
     get:
       operationId: listUsers
-      x-required-scope: admin
+      x-required-scope: admin-session
       tags: [Auth]
       summary: List users (admin)
       responses:
@@ -389,7 +406,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
     post:
       operationId: createUser
-      x-required-scope: admin
+      x-required-scope: admin-session
       tags: [Auth]
       summary: Create user (admin)
       requestBody:
@@ -432,7 +449,7 @@ paths:
   /auth/users/{id}/active:
     patch:
       operationId: setUserActive
-      x-required-scope: admin
+      x-required-scope: admin-session
       tags: [Auth]
       summary: Activate / deactivate user (admin)
       parameters:
@@ -460,14 +477,15 @@ paths:
   /auth/users/{id}/password:
     patch:
       operationId: updateUserPassword
-      x-required-scope: admin
+      x-required-scope: session
       tags: [Auth]
-      summary: Update user password (admin)
+      summary: Change own password, or another user's (admin)
       description: |
-        The route group requires admin scope. Changing your own password
-        requires `current_password` in the request body; resetting another
-        user's password does not. Returns 403 for LDAP-managed users
-        (password changes must go through the LDAP directory).
+        Every local user can change their own password, with
+        `current_password` in the request body. Resetting another user's
+        password needs an admin's session and no current password. Returns
+        403 for LDAP and OIDC users, whose identity provider holds the
+        password.
       parameters:
         - $ref: "#/components/parameters/UUID"
       requestBody:
@@ -520,7 +538,7 @@ paths:
   /auth/users/{id}/revoke-sessions:
     post:
       operationId: revokeUserSessions
-      x-required-scope: admin
+      x-required-scope: admin-session
       tags: [Auth]
       summary: Revoke all sessions for a user (admin)
       parameters:
@@ -657,7 +675,9 @@ paths:
       tags: [Srvlog]
       summary: Export srvlog events as CSV
       description: |
-        Streams up to 100 000 matching events as CSV. `from` and `to` are
+        Streams up to 100 000 matching events as CSV, newest first. If more
+        match, a last row starting with `INCOMPLETE` says so. If the export
+        fails midway the connection is broken. `from` and `to` are
         required and must span at most 30 days. Events matching an active
         mute rule are always included; there is no `hide_muted` here.
       parameters:
@@ -1004,8 +1024,9 @@ paths:
         event's message and hostname and looks up the first 32 in Netbox,
         starting with the hostname's device. `entities` lists everything
         extracted; `lookups` covers only the entities looked up. Per-entity
-        failures are reported via `lookups[].error`; they don't fail the
-        request. Registered only when the Netbox integration is configured.
+        failures are reported via `lookups[].error` as `timed out` or
+        `request failed`; they don't fail the request. Registered only when
+        the Netbox integration is configured.
       parameters:
         - $ref: "#/components/parameters/IntID"
       responses:
@@ -1082,7 +1103,9 @@ paths:
       tags: [Netlog]
       summary: Export netlog events as CSV
       description: |
-        Streams up to 100 000 matching events as CSV. `from` and `to` are
+        Streams up to 100 000 matching events as CSV, newest first. If more
+        match, a last row starting with `INCOMPLETE` says so. If the export
+        fails midway the connection is broken. `from` and `to` are
         required and must span at most 30 days. Events matching an active
         mute rule are always included; there is no `hide_muted` here.
       parameters:
@@ -1555,7 +1578,9 @@ paths:
       tags: [AppLog]
       summary: Export application log events as CSV
       description: |
-        Streams up to 100 000 matching events as CSV. `from` and `to` are
+        Streams up to 100 000 matching events as CSV, newest first. If more
+        match, a last row starting with `INCOMPLETE` says so. If the export
+        fails midway the connection is broken. `from` and `to` are
         required and must span at most 30 days.
       parameters:
         - $ref: "#/components/parameters/AppLogService"
@@ -1596,7 +1621,8 @@ paths:
       summary: Ingest application log batch
       description: |
         Accepts up to 1 000 log entries per request (max 5 MB body).
-        Entries are inserted atomically and broadcast to SSE clients.
+        Entries are stored and broadcast to SSE clients. An entry whose
+        content the database refuses is skipped and the rest are stored.
       requestBody:
         required: true
         content:
@@ -1613,7 +1639,9 @@ paths:
                 properties:
                   accepted:
                     type: integer
-                    description: Number of entries inserted
+                    description: |
+                      Number of entries stored; lower than the batch size when
+                      some were skipped
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -2056,6 +2084,12 @@ paths:
                     type: boolean
         "400":
           $ref: "#/components/responses/BadRequest"
+        "502":
+          description: At least one channel did not take the summary, or none is enabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: Summary scheduler not enabled
           content:
@@ -2747,8 +2781,9 @@ components:
         type: string
         maxLength: 500
       description: |
-        Case-insensitive substring search on message text. On the list
-        routes a search needs `from` to bound its time window, and the
+        Case-insensitive substring search on message text, and for applog
+        also on the attrs. On the list routes a search needs `from` to bound
+        its time window, and the
         window from `from` to `to` (or now) must be 31 days or less;
         otherwise the request is a 400. On a stream with no `from`, the
         connect-time backfill covers the last 24 hours (or the 24 hours
@@ -2762,9 +2797,9 @@ components:
         type: string
         maxLength: 500
       description: |
-        Case-insensitive substring of the listed values. The list holds at
-        most 10000 values in value order, with or without it; with it, only
-        the values containing the text, and an exact match first. A value
+        Case-insensitive substring of the listed values. Without it the list
+        holds the 10000 most recently seen values, in value order. With it,
+        at most 10000 values containing the text, an exact match first. A value
         the default list leaves out is reachable this way. Values with no
         event inside the feed's retention drop out of the list.
 
@@ -3302,7 +3337,9 @@ components:
           description: |
             At most 64 KB. A number written with an exponent counts at the
             length of its full positional form, and its exponent must be
-            within -400 to 400.
+            within -400 to 400. A number can have at most 16383 fraction
+            digits. Invalid UTF-8, NUL and unpaired surrogate escapes are
+            stored as U+FFFD.
 
     # ── Stats ─────────────────────────────────────────────────────────────
     VolumeBucket:
@@ -3343,6 +3380,9 @@ components:
       properties:
         total:
           type: integer
+        previous_total:
+          type: integer
+          description: Events in the equally long period before this one
         trend:
           type: number
           format: double
@@ -3463,6 +3503,11 @@ components:
         ingest_rate:
           type: number
           format: double
+        latest_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Newest statistics record in the range, null without any
         components:
           type: array
           items:
@@ -3497,6 +3542,8 @@ components:
       properties:
         sse_clients_srvlog:
           type: integer
+        sse_clients_netlog:
+          type: integer
         sse_clients_applog:
           type: integer
         db_pool_active:
@@ -3508,6 +3555,10 @@ components:
         events_broadcast:
           type: integer
         events_dropped:
+          type: integer
+        netlog_events_broadcast:
+          type: integer
+        netlog_events_dropped:
           type: integer
         applog_events_broadcast:
           type: integer
@@ -3522,6 +3573,7 @@ components:
         events_rate:
           type: number
           format: double
+          description: Events sent to browsers per minute, all feeds
         ingest_rate:
           type: number
           format: double
@@ -4276,4 +4328,6 @@ components:
             `prefix`, `asn`, or `interface` is set; omitted when not found.
         error:
           type: string
-          description: Per-entity lookup failure; omitted on success
+          description: |
+            Coarse reason a lookup failed, `timed out` or `request failed`;
+            omitted on success. The detail is in the server log only.

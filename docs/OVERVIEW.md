@@ -99,7 +99,7 @@ All three feeds are always enabled — a feed you don't point logs at simply sta
 
 | Technology | Version | Purpose |
 |------------|---------|---------|
-| Go | 1.26+ | Backend API server, SSE broker, CLI tools |
+| Go | 1.27+ | Backend API server, SSE broker, CLI tools |
 | chi | v5 | HTTP router with middleware (request ID, CORS, recovery, timeouts) |
 | pgx | v5 | PostgreSQL driver with connection pooling |
 | golang-migrate | v4 | Database schema migrations |
@@ -176,7 +176,7 @@ taillight/
 ### Prerequisites
 
 - Docker and Docker Compose (for the full stack)
-- Go 1.26+ (for local backend development)
+- Go 1.27+ (for local backend development)
 - Node.js 20.19+ / 22.12+ and npm (for local frontend development; required by Vite 8)
 
 ### Docker Compose quickstart
@@ -375,7 +375,7 @@ The API can ship its own logs to its applog ingest endpoint (logs remain on stdo
 
 #### Data retention
 
-Applied on startup as TimescaleDB retention policies. Minimum 1 day.
+Applied on startup as TimescaleDB retention policies. Each value is a whole number of days, 1 or more, without a unit (`180`, not `180d`). Taillight refuses to start on any other value.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -488,7 +488,7 @@ With `api: openai`, `model` is the name or alias the server exposes and `num_ctx
 
 ### Environment variable overrides
 
-Any config key can be overridden by setting an environment variable. Viper maps nested keys using underscores: `retention.srvlog_days` becomes `RETENTION_SRVLOG_DAYS`, `netbox.token` becomes `NETBOX_TOKEN`. Secret keys (`LOGSHIPPER_API_KEY`, `LDAP_BIND_PASSWORD`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `NETBOX_TOKEN`, `ANALYSIS_API_KEY`) are explicitly env-bound so they work even without a config-file entry. The following are typically set in `.env` and should not be duplicated in `config.yml`:
+Any config key can be overridden by setting an environment variable. Viper maps nested keys using underscores: `retention.srvlog_days` becomes `RETENTION_SRVLOG_DAYS`, `netbox.token` becomes `NETBOX_TOKEN`. This works without a config-file entry too. `docker-compose.yml` passes the secrets on from `.env`: `SMTP_USERNAME`, `SMTP_PASSWORD`, `LDAP_BIND_PASSWORD`, `OIDC_CLIENT_SECRET`, `NETBOX_TOKEN`, `ANALYSIS_API_KEY` and `LOGSHIPPER_API_KEY`. The following are typically set in `.env` and should not be duplicated in `config.yml`:
 
 - `DATABASE_URL`
 - `LISTEN_ADDR`

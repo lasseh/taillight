@@ -75,12 +75,7 @@ tidy: ## Verify go.mod and go.sum are tidy
 
 # Accepted govulncheck findings (OSV IDs). Every entry needs a reason and a
 # removal condition; any other finding still fails the target.
-#   GO-2026-6452  excelize panic on a negative shared-string index. The record
-#     lists no fixed release. v2.11.0 has the in-memory fix; the temp-file path
-#     (GHSA-wcg2-648h-mhxq) is fixed only on upstream master. Reached only via
-#     the admin-scoped XLSX upload (caught by middleware.Recoverer) and
-#     operator-supplied import files. Remove once excelize tags > v2.11.0.
-VULNCHECK_ACCEPT := GO-2026-6452
+VULNCHECK_ACCEPT :=
 
 vulncheck: ## Scan for known vulnerabilities (fails on any not in VULNCHECK_ACCEPT)
 	@out=$$(govulncheck ./...); rc=$$?; printf '%s\n' "$$out"; \

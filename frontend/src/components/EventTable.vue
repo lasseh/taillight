@@ -1,16 +1,7 @@
 <script setup lang="ts" generic="T extends { id: number }">
-import {
-  ref,
-  watch,
-  nextTick,
-  provide,
-  onMounted,
-  onUnmounted,
-  onActivated,
-  onDeactivated,
-} from 'vue'
+import { ref, watch, nextTick, provide, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useScrollStore } from '@/stores/scroll'
-import { useFullscreen } from '@/composables/useFullscreen'
+import { isTextInput, useFullscreen } from '@/composables/useFullscreen'
 import { selectedRowsText } from '@/lib/copy'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import ErrorDisplay from '@/components/ErrorDisplay.vue'
@@ -57,9 +48,14 @@ function scrollToBottom(behavior: ScrollBehavior = 'smooth') {
   scrollStore.setPinned(props.routeName, true)
 }
 
+// Kept for onDeactivated, which runs once the table has left the page and
+// scrollTop reads 0.
+let lastScrollTop = 0
+
 function onScroll() {
   const el = scrollEl.value
   if (!el) return
+  lastScrollTop = el.scrollTop
   isPinned.value = el.scrollHeight - el.scrollTop - el.clientHeight < 30
   scrollStore.setPinned(props.routeName, isPinned.value)
 
@@ -93,14 +89,10 @@ function jumpToLive() {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.code !== 'Escape') return
+  if (e.code !== 'Escape' || isTextInput(document.activeElement)) return
   collapseSignal.value++
   jumpToLive()
 }
-
-onMounted(() => {
-  document.addEventListener('keydown', onKeydown)
-})
 
 // Watch scrollEl for resize so a user enlarging the window past the content
 // height triggers a fetch instead of stranding hasMore.
@@ -147,7 +139,13 @@ onUnmounted(() => {
   document.removeEventListener('keydown', onKeydown)
 })
 
+// KeepAlive keeps the other feeds mounted. Only the one on screen may react to
+// Escape and focus mode, which trim the scrolled-back history.
+let onScreen = false
+
 onActivated(() => {
+  onScreen = true
+  document.addEventListener('keydown', onKeydown)
   if (scrollStore.consumeScrollToBottom(props.routeName)) {
     nextTick(() => scrollToBottom('instant'))
     return
@@ -168,9 +166,10 @@ onActivated(() => {
 })
 
 onDeactivated(() => {
-  const el = scrollEl.value
-  if (el) {
-    scrollStore.savePosition(props.routeName, el.scrollTop, isPinned.value)
+  onScreen = false
+  document.removeEventListener('keydown', onKeydown)
+  if (scrollEl.value) {
+    scrollStore.savePosition(props.routeName, lastScrollTop, isPinned.value)
   }
 })
 
@@ -185,6 +184,7 @@ watch(
 watch(
   () => fullscreen.active.value,
   () => {
+    if (!onScreen) return
     isPinned.value = true
     scrollStore.setPinned(props.routeName, true)
     nextTick(() => scrollToBottom('auto'))

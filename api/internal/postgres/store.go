@@ -127,21 +127,17 @@ func (s *Store) PruneMetaCaches(ctx context.Context, cfg RetentionConfig) (int64
 }
 
 // listMetaStrings reads cached string values for a whitelisted column from a
-// *_meta_cache table, at most metaLimit of them in value order. A non-empty
-// search narrows the list as metaSearch describes. The srvlog, netlog and
-// applog meta queries were identical apart from the cache table and the
-// column whitelist, so the query/scan body lives here once; callers pass the
-// table and their allow-list.
+// *_meta_cache table: the ones metaPick selects, in its order. The srvlog,
+// netlog and applog meta queries were identical apart from the cache table and
+// the column whitelist, so the query/scan body lives here once; callers pass
+// the table and their allow-list.
 func (s *Store) listMetaStrings(ctx context.Context, cacheTable, column, search string, allowed map[string]struct{}) ([]string, error) {
 	if _, ok := allowed[column]; !ok {
 		return nil, fmt.Errorf("disallowed meta column: %s", column)
 	}
-	where, order, args := metaSearch("value", search, []any{column})
-	args = append(args, metaLimit)
-	//nolint:gosec // cacheTable is a hardcoded literal from callers; where and order hold only placeholders.
-	query := fmt.Sprintf("SELECT value FROM %s WHERE column_name = $1%s ORDER BY %s LIMIT $%d",
-		cacheTable, where, order, len(args))
-	rows, err := s.pool.Query(ctx, query, args...)
+	from, order, args := metaPick(cacheTable, column, search)
+	//nolint:gosec // cacheTable is a hardcoded literal from callers; from and order hold only placeholders.
+	rows, err := s.pool.Query(ctx, "SELECT value FROM "+from+" ORDER BY "+order, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", column, err)
 	}
@@ -153,21 +149,27 @@ func (s *Store) listMetaStrings(ctx context.Context, cacheTable, column, search 
 	return values, nil
 }
 
-// metaSearch returns the WHERE and ORDER BY parts that narrow a meta cache
-// query on col to the values containing search, case-insensitively. A value
-// equal to search sorts first, then values equal to it ignoring case, so
-// neither values that merely contain the name nor its case variants can push
-// it past the list's cap. args are the query's
-// arguments so far; they come back with the search arguments appended. An
-// empty search narrows nothing and orders by col.
-func metaSearch(col, search string, args []any) (where, order string, _ []any) {
-	if search == "" {
-		return "", col, args
+// metaPick returns a FROM item, aliased mc, with the at most metaLimit cached
+// values of column a list shows, the ORDER BY to show them in, and the query's
+// arguments.
+//
+// Without a search it picks the most recently seen values, so a burst of names
+// that sort early cannot hide a device that is logging, and orders them by
+// value. With one it picks the values containing search, case-insensitively. A
+// value equal to search sorts first, then values equal to it ignoring case, so
+// neither values that merely contain the name nor its case variants can push it
+// past the cap.
+func metaPick(cacheTable, column, search string) (from, order string, args []any) {
+	args = []any{column, metaLimit}
+	where, pick, order := "", "last_seen_at DESC NULLS LAST, value", "value"
+	if search != "" {
+		args = append(args, "%"+escapeLike(search)+"%", search)
+		where = " AND value ILIKE $3"
+		order = "value = $4 DESC, lower(value) = lower($4) DESC, value"
+		pick = order
 	}
-	args = append(args, "%"+escapeLike(search)+"%", search)
-	where = fmt.Sprintf(" AND %s ILIKE $%d", col, len(args)-1)
-	order = fmt.Sprintf("%[1]s = $%[2]d DESC, lower(%[1]s) = lower($%[2]d) DESC, %[1]s", col, len(args))
-	return where, order, args
+	from = fmt.Sprintf("(SELECT value FROM %s WHERE column_name = $1%s ORDER BY %s LIMIT $2) mc", cacheTable, where, pick)
+	return from, order, args
 }
 
 // escapeLike escapes LIKE/ILIKE metacharacters so they are treated as literals.
@@ -265,26 +267,50 @@ func (s *Store) getVolume(ctx context.Context, table, groupCol string, p model.V
 	return buckets, nil
 }
 
+// eventCounts returns a FROM item, aliased c, with one feed's event counts for
+// a period that starts at $1 and the equally long one before it, which starts
+// at $2: columns bucket, cols and cnt, to be summed over bucket >= $1 or
+// bucket >= $2 AND bucket < $1. The feed's *_summary_hourly view, agg, serves
+// every whole hour. The hours the two periods start in are counted from the
+// events table instead, with received_at as the bucket, because an hourly
+// count cannot be cut at $1: comparing the hour's start with it loses up to 59
+// minutes. The periods must be at least an hour long.
+func eventCounts(agg, events, cols string) string {
+	return fmt.Sprintf(`(
+		SELECT bucket, %[3]s, cnt FROM %[1]s
+		WHERE bucket > time_bucket('1 hour', $2::timestamptz)
+		  AND bucket <> time_bucket('1 hour', $1::timestamptz)
+		UNION ALL
+		SELECT received_at, %[3]s, 1 FROM %[2]s
+		WHERE received_at >= time_bucket('1 hour', $1::timestamptz)
+		  AND received_at < time_bucket('1 hour', $1::timestamptz) + INTERVAL '1 hour'
+		UNION ALL
+		SELECT received_at, %[3]s, 1 FROM %[2]s
+		WHERE received_at >= $2
+		  AND received_at < time_bucket('1 hour', $2::timestamptz) + INTERVAL '1 hour'
+	) c`, agg, events, cols)
+}
+
 // getSyslogSummary returns summary statistics for a syslog-plane event feed
-// over the given range, reading from its hourly continuous aggregate. The
-// srvlog and netlog summaries were identical apart from the aggregate table,
-// so the query/scan body lives here once (mirrors getVolume); callers pass
-// their feed's *_summary_hourly view.
-func (s *Store) getSyslogSummary(ctx context.Context, aggTable string, rangeDur time.Duration) (model.SyslogSummary, error) {
+// ("srvlog" or "netlog") over the given range. The summaries were identical
+// apart from the tables, so the query/scan body lives here once (mirrors
+// getVolume).
+func (s *Store) getSyslogSummary(ctx context.Context, feed string, rangeDur time.Duration) (model.SyslogSummary, error) {
 	since := time.Now().UTC().Add(-rangeDur)
 	prevStart := since.Add(-rangeDur)
+	counts := eventCounts(feed+"_summary_hourly", feed+"_events", "hostname, severity")
 
-	// Get current totals by severity from the continuous aggregate.
+	// Get current totals by severity.
 	query := fmt.Sprintf(
 		`SELECT severity, SUM(cnt) AS cnt
 		 FROM %s
 		 WHERE bucket >= $1
 		 GROUP BY severity
-		 ORDER BY severity`, aggTable)
+		 ORDER BY severity`, counts)
 
-	rows, err := s.pool.Query(ctx, query, since)
+	rows, err := s.pool.Query(ctx, query, since, prevStart)
 	if err != nil {
-		return model.SyslogSummary{}, fmt.Errorf("%s summary query: %w", aggTable, err)
+		return model.SyslogSummary{}, fmt.Errorf("%s summary query: %w", feed, err)
 	}
 	defer rows.Close()
 
@@ -296,7 +322,7 @@ func (s *Store) getSyslogSummary(ctx context.Context, aggTable string, rangeDur 
 		var sev int
 		var cnt int64
 		if err := rows.Scan(&sev, &cnt); err != nil {
-			return model.SyslogSummary{}, fmt.Errorf("scan %s severity: %w", aggTable, err)
+			return model.SyslogSummary{}, fmt.Errorf("scan %s severity: %w", feed, err)
 		}
 		summary.Total += cnt
 		if sev <= model.SeverityErr {
@@ -312,34 +338,33 @@ func (s *Store) getSyslogSummary(ctx context.Context, aggTable string, rangeDur 
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return model.SyslogSummary{}, fmt.Errorf("%s severity rows: %w", aggTable, err)
+		return model.SyslogSummary{}, fmt.Errorf("%s severity rows: %w", feed, err)
 	}
 
 	// Get previous period total for trend calculation.
-	var prevTotal int64
 	err = s.pool.QueryRow(ctx,
-		fmt.Sprintf("SELECT COALESCE(SUM(cnt), 0) FROM %s WHERE bucket >= $1 AND bucket < $2", aggTable),
-		prevStart, since).Scan(&prevTotal)
+		fmt.Sprintf("SELECT COALESCE(SUM(cnt), 0)::bigint FROM %s WHERE bucket >= $2 AND bucket < $1", counts),
+		since, prevStart).Scan(&summary.PreviousTotal)
 	if err != nil {
-		return model.SyslogSummary{}, fmt.Errorf("%s prev total query: %w", aggTable, err)
+		return model.SyslogSummary{}, fmt.Errorf("%s prev total query: %w", feed, err)
 	}
 
-	if prevTotal > 0 {
-		summary.Trend = float64(summary.Total-prevTotal) / float64(prevTotal) * 100
+	if prev := summary.PreviousTotal; prev > 0 {
+		summary.Trend = float64(summary.Total-prev) / float64(prev) * 100
 	}
 
-	// Get top hosts from the continuous aggregate.
+	// Get top hosts.
 	hostQuery := fmt.Sprintf(
 		`SELECT hostname, SUM(cnt) AS cnt
 		 FROM %s
 		 WHERE bucket >= $1
 		 GROUP BY hostname
 		 ORDER BY cnt DESC
-		 LIMIT $2`, aggTable)
+		 LIMIT $3`, counts)
 
-	hostRows, err := s.pool.Query(ctx, hostQuery, since, topSourcesLimit)
+	hostRows, err := s.pool.Query(ctx, hostQuery, since, prevStart, topSourcesLimit)
 	if err != nil {
-		return model.SyslogSummary{}, fmt.Errorf("%s top hosts query: %w", aggTable, err)
+		return model.SyslogSummary{}, fmt.Errorf("%s top hosts query: %w", feed, err)
 	}
 
 	hosts, err := pgx.CollectRows(hostRows, func(row pgx.CollectableRow) (model.TopSource, error) {
@@ -348,7 +373,7 @@ func (s *Store) getSyslogSummary(ctx context.Context, aggTable string, rangeDur 
 		return ts, err
 	})
 	if err != nil {
-		return model.SyslogSummary{}, fmt.Errorf("scan %s host: %w", aggTable, err)
+		return model.SyslogSummary{}, fmt.Errorf("scan %s host: %w", feed, err)
 	}
 	summary.TopHosts = append(summary.TopHosts, hosts...)
 

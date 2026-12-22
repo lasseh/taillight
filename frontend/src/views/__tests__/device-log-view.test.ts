@@ -84,7 +84,7 @@ function mountView(events = ref<SrvlogEvent[]>([ev(10), ev(11)])) {
   const wrapper = mount(DeviceLogView, {
     props: {
       hostname: 'host-1',
-      useLogs: () => ({ events }),
+      useLogs: () => ({ events, loaded: ref(true) }),
       fetchSummary,
       row: RowStub,
       listRoute: 'srvlog',

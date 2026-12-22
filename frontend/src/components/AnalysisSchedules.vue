@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, ApiError } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
-import { useFocusTrap } from '@/composables/useFocusTrap'
+import ModalShell from '@/components/ModalShell.vue'
 import { feedBadgeClass } from '@/lib/analysis-format'
 import { feedAllowsFrequency, feedFrequencies, feedOptions } from '@/lib/analysis-feeds'
 import type {
@@ -38,9 +38,6 @@ const formNotifyChannelIds = ref<number[]>([])
 // Email notification channels available as report recipients. Only email-type
 // channels render an analysis report, so the picker is restricted to them.
 const emailChannels = ref<NotificationChannel[]>([])
-
-const modalEl = ref<HTMLElement | null>(null)
-useFocusTrap(modalEl)
 
 // Bind Escape only while the modal is open so other Escape handlers (filter
 // bars etc.) aren't shadowed when the page is idle.
@@ -190,9 +187,10 @@ async function saveSchedule() {
   saving.value = true
   try {
     const body = buildPayload()
-    if (editing.value) {
-      const res = await api.updateAnalysisSchedule(editing.value.id, body)
-      const idx = schedules.value.findIndex((s) => s.id === editing.value!.id)
+    const id = editing.value?.id // closing the form while this saves clears it
+    if (id !== undefined) {
+      const res = await api.updateAnalysisSchedule(id, body)
+      const idx = schedules.value.findIndex((s) => s.id === id)
       if (idx >= 0) schedules.value[idx] = res.data
     } else {
       const res = await api.createAnalysisSchedule(body)
@@ -418,214 +416,177 @@ onMounted(() => {
       </div>
     </template>
 
-    <Teleport to="body">
-      <Transition name="modal">
-        <div
-          v-if="showModal"
-          class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 pt-10 pb-10"
-          @click.self="closeModal"
-        >
-          <div
-            ref="modalEl"
-            class="bg-t-bg-dark border-t-border w-full max-w-2xl rounded border shadow-xl"
+    <ModalShell
+      :open="showModal"
+      :title="editing ? 'Edit Schedule' : 'Add Schedule'"
+      @close="closeModal"
+    >
+      <label class="block">
+        <span class="text-t-fg-dark text-sm">Name</span>
+        <input
+          v-model="formName"
+          type="text"
+          placeholder="e.g. nightly-netlog"
+          class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-orange mt-1 block w-full border px-3 py-2 text-sm outline-none"
+        />
+      </label>
+
+      <label class="flex items-center gap-2">
+        <input v-model="formEnabled" type="checkbox" class="accent-t-orange" />
+        <span class="text-t-fg-dark text-sm">Enabled</span>
+      </label>
+
+      <div class="border-t-border space-y-3 border-t pt-3">
+        <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider">Source</span>
+        <div class="flex flex-wrap gap-2">
+          <button
+            v-for="opt in feedOptions"
+            :key="opt.value"
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formFeed === opt.value
+                ? 'border-t-orange text-t-orange'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formFeed = opt.value"
           >
-            <div class="border-t-border border-b px-5 py-3">
-              <h3 class="text-t-fg text-sm font-semibold">
-                {{ editing ? 'Edit Schedule' : 'Add Schedule' }}
-              </h3>
-            </div>
-
-            <div class="space-y-4 px-5 py-4">
-              <label class="block">
-                <span class="text-t-fg-dark text-sm">Name</span>
-                <input
-                  v-model="formName"
-                  type="text"
-                  placeholder="e.g. nightly-netlog"
-                  class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-orange mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                />
-              </label>
-
-              <label class="flex items-center gap-2">
-                <input v-model="formEnabled" type="checkbox" class="accent-t-orange" />
-                <span class="text-t-fg-dark text-sm">Enabled</span>
-              </label>
-
-              <div class="border-t-border space-y-3 border-t pt-3">
-                <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                  >Source</span
-                >
-                <div class="flex flex-wrap gap-2">
-                  <button
-                    v-for="opt in feedOptions"
-                    :key="opt.value"
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formFeed === opt.value
-                        ? 'border-t-orange text-t-orange'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formFeed = opt.value"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="border-t-border space-y-3 border-t pt-3">
-                <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                  >Schedule</span
-                >
-
-                <div class="flex gap-2">
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formFrequency === 'daily'
-                        ? 'border-t-green text-t-green'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formFrequency = 'daily'"
-                  >
-                    Daily
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all disabled:cursor-not-allowed disabled:opacity-50"
-                    :class="
-                      formFrequency === 'weekly'
-                        ? 'border-t-blue text-t-blue'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    :disabled="!frequencyAllowed('weekly')"
-                    :title="
-                      frequencyAllowed('weekly') ? '' : `${formFeed} schedules cannot run weekly`
-                    "
-                    @click="formFrequency = 'weekly'"
-                  >
-                    Weekly
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all disabled:cursor-not-allowed disabled:opacity-50"
-                    :class="
-                      formFrequency === 'monthly'
-                        ? 'border-t-purple text-t-purple'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    :disabled="!frequencyAllowed('monthly')"
-                    :title="
-                      frequencyAllowed('monthly') ? '' : `${formFeed} schedules cannot run monthly`
-                    "
-                    @click="formFrequency = 'monthly'"
-                  >
-                    Monthly
-                  </button>
-                </div>
-                <p class="text-t-fg-gutter text-xs">
-                  {{ cadenceHint }}
-                </p>
-
-                <div class="grid grid-cols-2 gap-3">
-                  <label v-if="formFrequency === 'weekly'" class="block">
-                    <span class="text-t-fg-dark text-xs">Day of Week</span>
-                    <select
-                      v-model.number="formDayOfWeek"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-orange mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    >
-                      <option v-for="(label, idx) in dayOfWeekLabels" :key="idx" :value="idx">
-                        {{ label }}
-                      </option>
-                    </select>
-                  </label>
-
-                  <label v-if="formFrequency === 'monthly'" class="block">
-                    <span class="text-t-fg-dark text-xs">Day of Month</span>
-                    <select
-                      v-model.number="formDayOfMonth"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-orange mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    >
-                      <option v-for="d in 28" :key="d" :value="d">{{ d }}</option>
-                    </select>
-                  </label>
-
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Time</span>
-                    <input
-                      v-model="formTimeOfDay"
-                      type="time"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-orange mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    />
-                  </label>
-
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Timezone</span>
-                    <select
-                      v-model="formTimezone"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-orange mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    >
-                      <option v-for="tz in timezones" :key="tz" :value="tz">{{ tz }}</option>
-                    </select>
-                  </label>
-                </div>
-              </div>
-
-              <div class="border-t-border space-y-3 border-t pt-3">
-                <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                  >Email report to</span
-                >
-                <p v-if="emailChannels.length === 0" class="text-t-fg-gutter text-xs">
-                  no email notification channels configured — add one under Notifications to email
-                  this report.
-                </p>
-                <div v-else class="flex flex-wrap gap-2">
-                  <button
-                    v-for="ch in emailChannels"
-                    :key="ch.id"
-                    type="button"
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formNotifyChannelIds.includes(ch.id)
-                        ? 'border-t-orange text-t-orange'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="toggleChannel(ch.id)"
-                  >
-                    {{ ch.name }}
-                  </button>
-                </div>
-                <p v-if="emailChannels.length > 0" class="text-t-fg-gutter text-xs">
-                  the completed report is mailed to the selected channels; none selected = no email.
-                </p>
-              </div>
-
-              <div v-if="saveError" class="text-t-red text-sm">{{ saveError }}</div>
-            </div>
-
-            <div class="border-t-border flex items-center justify-end gap-3 border-t px-5 py-3">
-              <button class="text-t-fg-dark hover:text-t-fg text-sm" @click="closeModal">
-                cancel
-              </button>
-              <button
-                class="bg-t-orange/15 text-t-orange hover:brightness-125 border-t-orange/30 border px-4 py-2 text-sm"
-                :disabled="saving"
-                @click="saveSchedule"
-              >
-                {{ saving ? 'saving...' : editing ? 'save changes' : 'create schedule' }}
-              </button>
-            </div>
-          </div>
+            {{ opt.label }}
+          </button>
         </div>
-      </Transition>
-    </Teleport>
+      </div>
+
+      <div class="border-t-border space-y-3 border-t pt-3">
+        <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider">Schedule</span>
+
+        <div class="flex gap-2">
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formFrequency === 'daily'
+                ? 'border-t-green text-t-green'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formFrequency = 'daily'"
+          >
+            Daily
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all disabled:cursor-not-allowed disabled:opacity-50"
+            :class="
+              formFrequency === 'weekly'
+                ? 'border-t-blue text-t-blue'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            :disabled="!frequencyAllowed('weekly')"
+            :title="frequencyAllowed('weekly') ? '' : `${formFeed} schedules cannot run weekly`"
+            @click="formFrequency = 'weekly'"
+          >
+            Weekly
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all disabled:cursor-not-allowed disabled:opacity-50"
+            :class="
+              formFrequency === 'monthly'
+                ? 'border-t-purple text-t-purple'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            :disabled="!frequencyAllowed('monthly')"
+            :title="frequencyAllowed('monthly') ? '' : `${formFeed} schedules cannot run monthly`"
+            @click="formFrequency = 'monthly'"
+          >
+            Monthly
+          </button>
+        </div>
+        <p class="text-t-fg-gutter text-xs">
+          {{ cadenceHint }}
+        </p>
+
+        <div class="grid grid-cols-2 gap-3">
+          <label v-if="formFrequency === 'weekly'" class="block">
+            <span class="text-t-fg-dark text-xs">Day of Week</span>
+            <select
+              v-model.number="formDayOfWeek"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-orange mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            >
+              <option v-for="(label, idx) in dayOfWeekLabels" :key="idx" :value="idx">
+                {{ label }}
+              </option>
+            </select>
+          </label>
+
+          <label v-if="formFrequency === 'monthly'" class="block">
+            <span class="text-t-fg-dark text-xs">Day of Month</span>
+            <select
+              v-model.number="formDayOfMonth"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-orange mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            >
+              <option v-for="d in 28" :key="d" :value="d">{{ d }}</option>
+            </select>
+          </label>
+
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Time</span>
+            <input
+              v-model="formTimeOfDay"
+              type="time"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-orange mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            />
+          </label>
+
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Timezone</span>
+            <select
+              v-model="formTimezone"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-orange mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            >
+              <option v-for="tz in timezones" :key="tz" :value="tz">{{ tz }}</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="border-t-border space-y-3 border-t pt-3">
+        <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
+          >Email report to</span
+        >
+        <p v-if="emailChannels.length === 0" class="text-t-fg-gutter text-xs">
+          no email notification channels configured — add one under Notifications to email this
+          report.
+        </p>
+        <div v-else class="flex flex-wrap gap-2">
+          <button
+            v-for="ch in emailChannels"
+            :key="ch.id"
+            type="button"
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formNotifyChannelIds.includes(ch.id)
+                ? 'border-t-orange text-t-orange'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="toggleChannel(ch.id)"
+          >
+            {{ ch.name }}
+          </button>
+        </div>
+        <p v-if="emailChannels.length > 0" class="text-t-fg-gutter text-xs">
+          the completed report is mailed to the selected channels; none selected = no email.
+        </p>
+      </div>
+      <div v-if="saveError" class="text-t-red text-sm">{{ saveError }}</div>
+
+      <template #footer>
+        <button class="text-t-fg-dark hover:text-t-fg ml-auto text-sm" @click="closeModal">
+          cancel
+        </button>
+        <button
+          class="bg-t-orange/15 text-t-orange hover:brightness-125 border-t-orange/30 border px-4 py-2 text-sm"
+          :disabled="saving"
+          @click="saveSchedule"
+        >
+          {{ saving ? 'saving...' : editing ? 'save changes' : 'create schedule' }}
+        </button>
+      </template>
+    </ModalShell>
   </div>
 </template>
-
-<style scoped>
-.modal-enter-active,
-.modal-leave-active {
-  transition: opacity 0.15s ease;
-}
-.modal-enter-from,
-.modal-leave-to {
-  opacity: 0;
-}
-</style>

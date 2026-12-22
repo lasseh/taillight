@@ -227,6 +227,7 @@ the ones it can so a single oversized entry never sinks a whole batch:
 | `BatchSize`          | `int`                           | `100`            | Flush when batch reaches this size. Clamped to 1000, the ingest API's cap per request.      |
 | `FlushPeriod`        | `time.Duration`                 | `1s`             | Flush at least this often.                                                                  |
 | `BufferSize`         | `int`                           | `1024`           | Buffered channel capacity. Entries are dropped (and counted) when full.                     |
+| `BlockWhenFull`      | `bool`                          | `false`          | Wait for room in a full buffer instead of dropping, until the log call's context is done. For programs that ship other programs' logs; in a service, a slow endpoint would stall the code that logs. |
 | `SendTimeout`        | `time.Duration`                 | `30s`            | Per-request HTTP timeout. Enforced whether or not `Client` is set.                          |
 | `Client`             | `*http.Client`                  | built-in         | Optional custom HTTP client. If set, `InsecureSkipVerify` is ignored; caller owns TLS.      |
 | `InsecureSkipVerify` | `bool`                          | `false`          | Disable TLS certificate verification. Only honored when `Client` is nil.                    |

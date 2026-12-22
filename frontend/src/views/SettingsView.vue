@@ -430,8 +430,11 @@ const applogLevelOrder = ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL']
           </div>
         </div>
 
-        <!-- Change password -->
-        <div class="bg-t-bg-dark border-t-border rounded border">
+        <!-- Change password: an LDAP or OIDC password lives with the provider -->
+        <div
+          v-if="auth.user?.auth_source === 'local'"
+          class="bg-t-bg-dark border-t-border rounded border"
+        >
           <h3
             class="text-t-fg-dark border-t-border border-b px-5 py-2.5 text-xs font-semibold uppercase tracking-wide"
           >

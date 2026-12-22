@@ -6,15 +6,19 @@
 // Scope note: this deliberately does NOT abstract the Listener itself. The
 // Listener's reconnect and gap-fill are genuinely Postgres-bound and deep;
 // mocking pgx.Conn would cost more than it returns. Only the shallow,
-// untested dispatch step is extracted. The worker pool and metrics stay at
-// the call site (trivial plumbing).
+// untested dispatch step is extracted. The worker pool stays at the call site
+// (trivial plumbing).
 package ingestbridge
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/lasseh/taillight/internal/metrics"
 	"github.com/lasseh/taillight/internal/model"
 )
 
@@ -60,12 +64,17 @@ type Sinks struct {
 	BroadcastNetlog, NotifyNetlog func(model.NetlogEvent)
 }
 
+// fetchRetryDelays are the waits between attempts to load a row. The row is
+// stored before its id is announced and the id arrives once, so giving up on a
+// passing database fault would keep the event from browsers and alert rules.
+var fetchRetryDelays = []time.Duration{time.Second, 5 * time.Second, 15 * time.Second}
+
 // Dispatch fetches the notified row, marks it with the mute rule that matches
 // it, broadcasts it, and notifies only when it is not muted. The fetch is
 // bounded by the notification's ReceivedAt when it has one. A nil Muter
-// means nothing is muted. Fetch failures are logged and swallowed so one bad
-// row never breaks the worker loop. The caller owns worker concurrency and
-// metrics.
+// means nothing is muted. A row that cannot be fetched is logged, counted and
+// skipped so it never breaks the worker loop. The caller owns worker
+// concurrency.
 func Dispatch(
 	ctx context.Context,
 	n Notification,
@@ -80,17 +89,8 @@ func Dispatch(
 		if s.BroadcastSrvlog == nil {
 			return
 		}
-		qctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-		var event model.SrvlogEvent
-		var err error
-		if n.ReceivedAt.IsZero() {
-			event, err = f.GetSrvlog(qctx, n.ID)
-		} else {
-			event, err = f.GetSrvlogAt(qctx, n.ID, n.ReceivedAt)
-		}
-		cancel()
-		if err != nil {
-			logger.Warn("fetch srvlog event for broadcast", "id", n.ID, "err", err)
+		event, ok := fetch(ctx, n, f.GetSrvlog, f.GetSrvlogAt, logger, fetchTimeout)
+		if !ok {
 			return
 		}
 		if m != nil {
@@ -104,17 +104,8 @@ func Dispatch(
 		if s.BroadcastNetlog == nil {
 			return
 		}
-		qctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-		var event model.NetlogEvent
-		var err error
-		if n.ReceivedAt.IsZero() {
-			event, err = f.GetNetlog(qctx, n.ID)
-		} else {
-			event, err = f.GetNetlogAt(qctx, n.ID, n.ReceivedAt)
-		}
-		cancel()
-		if err != nil {
-			logger.Warn("fetch netlog event for broadcast", "id", n.ID, "err", err)
+		event, ok := fetch(ctx, n, f.GetNetlog, f.GetNetlogAt, logger, fetchTimeout)
+		if !ok {
 			return
 		}
 		if m != nil {
@@ -127,5 +118,44 @@ func Dispatch(
 	default:
 		// Unknown channel — nothing to route. Metrics are recorded by the
 		// caller before Dispatch, matching the prior behaviour.
+	}
+}
+
+// fetch loads the notified row, retrying after each of fetchRetryDelays. It
+// returns false when the row does not exist, when the last attempt failed, or
+// when ctx is done.
+func fetch[E any](
+	ctx context.Context,
+	n Notification,
+	byID func(context.Context, int64) (E, error),
+	byIDAt func(context.Context, int64, time.Time) (E, error),
+	logger *slog.Logger,
+	timeout time.Duration,
+) (event E, ok bool) {
+	for attempt := 0; ; attempt++ {
+		var err error
+		qctx, cancel := context.WithTimeout(ctx, timeout)
+		if n.ReceivedAt.IsZero() {
+			event, err = byID(qctx, n.ID)
+		} else {
+			event, err = byIDAt(qctx, n.ID, n.ReceivedAt)
+		}
+		cancel()
+		if err == nil {
+			return event, true
+		}
+		if ctx.Err() != nil {
+			return event, false
+		}
+		if errors.Is(err, pgx.ErrNoRows) || attempt == len(fetchRetryDelays) {
+			metrics.EventFetchFailuresTotal.WithLabelValues(n.Channel).Inc()
+			logger.Warn("gave up fetching event for broadcast", "channel", n.Channel, "id", n.ID, "err", err)
+			return event, false
+		}
+		select {
+		case <-ctx.Done():
+			return event, false
+		case <-time.After(fetchRetryDelays[attempt]):
+		}
 	}
 }

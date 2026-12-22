@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { api, ApiError } from '@/lib/api'
 import type { NotificationChannel } from '@/types/notification'
-import { useFocusTrap } from '@/composables/useFocusTrap'
+import ModalShell from '@/components/ModalShell.vue'
 
 const channels = ref<NotificationChannel[]>([])
 const loading = ref(true)
@@ -27,9 +27,6 @@ const formNtfyTopic = ref('')
 const formNtfyToken = ref('')
 const formEmailTo = ref('')
 const formEmailSubjectTemplate = ref('')
-
-const modalEl = ref<HTMLElement | null>(null)
-useFocusTrap(modalEl)
 
 // Delete state.
 const confirmDelete = ref<number | null>(null)
@@ -146,6 +143,10 @@ function buildConfig(): Record<string, unknown> {
     if (formNtfyToken.value.trim()) {
       cfg.token = formNtfyToken.value
     }
+    // The form has no field for this one, and an update replaces the config.
+    if (editing.value?.type === 'ntfy' && editing.value.config.priority) {
+      cfg.priority = editing.value.config.priority
+    }
     return cfg
   }
   const cfg: Record<string, unknown> = { url: formWebhookURL.value }
@@ -204,9 +205,10 @@ async function saveChannel() {
       config: buildConfig(),
     }
 
-    if (editing.value) {
-      const res = await api.updateChannel(editing.value.id, body)
-      const idx = channels.value.findIndex((c) => c.id === editing.value!.id)
+    const id = editing.value?.id // closing the form while this saves clears it
+    if (id !== undefined) {
+      const res = await api.updateChannel(id, body)
+      const idx = channels.value.findIndex((c) => c.id === id)
       if (idx >= 0) channels.value[idx] = res.data
     } else {
       const res = await api.createChannel(body)
@@ -396,274 +398,224 @@ onMounted(fetchChannels)
       </div>
     </template>
 
-    <!-- Modal overlay -->
-    <Teleport to="body">
-      <Transition name="modal">
-        <div
-          v-if="showModal"
-          class="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-20"
-          @click.self="closeModal"
-        >
-          <div
-            ref="modalEl"
-            class="bg-t-bg-dark border-t-border w-full max-w-2xl rounded border shadow-xl"
+    <ModalShell
+      :open="showModal"
+      :title="editing ? 'Edit Channel' : 'Add Channel'"
+      :save-label="editing ? 'save changes' : 'create channel'"
+      :saving="saving"
+      :error="saveError"
+      @close="closeModal"
+      @save="saveChannel"
+    >
+      <!-- Name -->
+      <label class="block">
+        <span class="text-t-fg-dark text-sm">Name</span>
+        <input
+          v-model="formName"
+          type="text"
+          placeholder="e.g. ops-slack"
+          class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+        />
+      </label>
+
+      <!-- Type -->
+      <label class="block">
+        <span class="text-t-fg-dark text-sm">Type</span>
+        <div class="mt-1.5 flex gap-2">
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formType === 'slack'
+                ? 'border-t-yellow text-t-yellow'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
+            "
+            :disabled="!!editing"
+            @click="formType = 'slack'"
           >
-            <!-- Modal header -->
-            <div class="border-t-border flex items-center justify-between border-b px-5 py-3">
-              <h3 class="text-t-fg text-sm font-semibold">
-                {{ editing ? 'Edit Channel' : 'Add Channel' }}
-              </h3>
-              <button class="text-t-fg-dark hover:text-t-fg text-xs" @click="closeModal">
-                close
-              </button>
-            </div>
-
-            <!-- Modal body -->
-            <div class="space-y-4 px-5 py-4">
-              <!-- Name -->
-              <label class="block">
-                <span class="text-t-fg-dark text-sm">Name</span>
-                <input
-                  v-model="formName"
-                  type="text"
-                  placeholder="e.g. ops-slack"
-                  class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                />
-              </label>
-
-              <!-- Type -->
-              <label class="block">
-                <span class="text-t-fg-dark text-sm">Type</span>
-                <div class="mt-1.5 flex gap-2">
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formType === 'slack'
-                        ? 'border-t-yellow text-t-yellow'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
-                    "
-                    :disabled="!!editing"
-                    @click="formType = 'slack'"
-                  >
-                    Slack
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formType === 'webhook'
-                        ? 'border-t-yellow text-t-yellow'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
-                    "
-                    :disabled="!!editing"
-                    @click="formType = 'webhook'"
-                  >
-                    Webhook
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formType === 'ntfy'
-                        ? 'border-t-yellow text-t-yellow'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
-                    "
-                    :disabled="!!editing"
-                    @click="formType = 'ntfy'"
-                  >
-                    ntfy
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formType === 'email'
-                        ? 'border-t-yellow text-t-yellow'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
-                    "
-                    :disabled="!!editing"
-                    @click="formType = 'email'"
-                  >
-                    Email
-                  </button>
-                </div>
-              </label>
-
-              <!-- Enabled -->
-              <label class="flex items-center gap-2">
-                <input v-model="formEnabled" type="checkbox" class="accent-t-yellow" />
-                <span class="text-t-fg-dark text-sm">Enabled</span>
-              </label>
-
-              <!-- Slack config -->
-              <template v-if="formType === 'slack'">
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm">Webhook URL</span>
-                  <input
-                    v-model="formWebhookURL"
-                    type="url"
-                    placeholder="https://hooks.slack.com/services/..."
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                  />
-                </label>
-                <p class="text-t-fg-gutter text-xs">
-                  The webhook is tied to the channel you selected when creating it in Slack. To send
-                  to a different channel, create a separate webhook.
-                </p>
-              </template>
-
-              <!-- ntfy config -->
-              <template v-if="formType === 'ntfy'">
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm">Server URL</span>
-                  <input
-                    v-model="formNtfyServerURL"
-                    type="url"
-                    placeholder="https://ntfy.sh"
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                  />
-                </label>
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm">Topic</span>
-                  <input
-                    v-model="formNtfyTopic"
-                    type="text"
-                    placeholder="taillight-alerts"
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                  />
-                </label>
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm"
-                    >Token <span class="text-t-fg-gutter">(optional)</span></span
-                  >
-                  <input
-                    v-model="formNtfyToken"
-                    type="password"
-                    placeholder="Bearer token for authentication"
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                  />
-                </label>
-                <p class="text-t-fg-gutter text-xs">
-                  Priority is automatically mapped from the event severity. Use a self-hosted server
-                  or ntfy.sh.
-                </p>
-              </template>
-
-              <!-- Email config -->
-              <template v-if="formType === 'email'">
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm">To</span>
-                  <input
-                    v-model="formEmailTo"
-                    type="text"
-                    placeholder="ops@example.com, oncall@example.com"
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                  />
-                  <p class="text-t-fg-gutter mt-1 text-xs">comma-separated email addresses</p>
-                </label>
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm"
-                    >Subject Template <span class="text-t-fg-gutter">(optional)</span></span
-                  >
-                  <input
-                    v-model="formEmailSubjectTemplate"
-                    type="text"
-                    placeholder="[Taillight] {{.RuleName}}"
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 font-mono text-sm outline-none"
-                  />
-                  <p class="text-t-fg-gutter mt-1 text-xs">
-                    Go text/template syntax. Leave empty for default subject.
-                  </p>
-                </label>
-                <p class="text-t-fg-gutter text-xs">
-                  SMTP server settings are configured globally in config.yml (smtp section).
-                </p>
-              </template>
-
-              <!-- Webhook config -->
-              <template v-if="formType === 'webhook'">
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm">URL</span>
-                  <input
-                    v-model="formWebhookURL"
-                    type="url"
-                    placeholder="https://example.com/webhook"
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                  />
-                </label>
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm">Method</span>
-                  <div class="mt-1.5 flex gap-2">
-                    <button
-                      v-for="m in ['POST', 'PUT']"
-                      :key="m"
-                      class="border px-3 py-1.5 text-sm transition-all"
-                      :class="
-                        formWebhookMethod === m
-                          ? 'border-t-yellow text-t-yellow'
-                          : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                      "
-                      @click="formWebhookMethod = m"
-                    >
-                      {{ m }}
-                    </button>
-                  </div>
-                </label>
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm"
-                    >Headers <span class="text-t-fg-gutter">(JSON, optional)</span></span
-                  >
-                  <textarea
-                    v-model="formWebhookHeaders"
-                    rows="3"
-                    placeholder='{"Authorization": "Bearer ..."}'
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 font-mono text-sm outline-none"
-                  />
-                </label>
-                <label class="block">
-                  <span class="text-t-fg-dark text-sm"
-                    >Template
-                    <span class="text-t-fg-gutter">(Go text/template, optional)</span></span
-                  >
-                  <textarea
-                    v-model="formWebhookTemplate"
-                    rows="3"
-                    placeholder="Leave empty for default JSON payload"
-                    class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 font-mono text-sm outline-none"
-                  />
-                </label>
-              </template>
-            </div>
-
-            <!-- Modal footer -->
-            <div class="border-t-border flex items-center gap-3 border-t px-5 py-3">
-              <button
-                class="bg-t-bg-highlight text-t-fg hover:brightness-125 border-t-border border px-4 py-2 text-sm transition-all"
-                :disabled="saving"
-                @click="saveChannel"
-              >
-                {{ saving ? 'saving...' : editing ? 'save changes' : 'create channel' }}
-              </button>
-              <button
-                class="text-t-fg-dark hover:text-t-fg text-sm transition-colors"
-                @click="closeModal"
-              >
-                cancel
-              </button>
-              <span v-if="saveError" class="text-t-red text-sm">{{ saveError }}</span>
-            </div>
-          </div>
+            Slack
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formType === 'webhook'
+                ? 'border-t-yellow text-t-yellow'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
+            "
+            :disabled="!!editing"
+            @click="formType = 'webhook'"
+          >
+            Webhook
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formType === 'ntfy'
+                ? 'border-t-yellow text-t-yellow'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
+            "
+            :disabled="!!editing"
+            @click="formType = 'ntfy'"
+          >
+            ntfy
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formType === 'email'
+                ? 'border-t-yellow text-t-yellow'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
+            "
+            :disabled="!!editing"
+            @click="formType = 'email'"
+          >
+            Email
+          </button>
         </div>
-      </Transition>
-    </Teleport>
+      </label>
+
+      <!-- Enabled -->
+      <label class="flex items-center gap-2">
+        <input v-model="formEnabled" type="checkbox" class="accent-t-yellow" />
+        <span class="text-t-fg-dark text-sm">Enabled</span>
+      </label>
+
+      <!-- Slack config -->
+      <template v-if="formType === 'slack'">
+        <label class="block">
+          <span class="text-t-fg-dark text-sm">Webhook URL</span>
+          <input
+            v-model="formWebhookURL"
+            type="url"
+            placeholder="https://hooks.slack.com/services/..."
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+          />
+        </label>
+        <p class="text-t-fg-gutter text-xs">
+          The webhook is tied to the channel you selected when creating it in Slack. To send to a
+          different channel, create a separate webhook.
+        </p>
+      </template>
+
+      <!-- ntfy config -->
+      <template v-if="formType === 'ntfy'">
+        <label class="block">
+          <span class="text-t-fg-dark text-sm">Server URL</span>
+          <input
+            v-model="formNtfyServerURL"
+            type="url"
+            placeholder="https://ntfy.sh"
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+          />
+        </label>
+        <label class="block">
+          <span class="text-t-fg-dark text-sm">Topic</span>
+          <input
+            v-model="formNtfyTopic"
+            type="text"
+            placeholder="taillight-alerts"
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+          />
+        </label>
+        <label class="block">
+          <span class="text-t-fg-dark text-sm"
+            >Token <span class="text-t-fg-gutter">(optional)</span></span
+          >
+          <input
+            v-model="formNtfyToken"
+            type="password"
+            placeholder="Bearer token for authentication"
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+          />
+        </label>
+        <p class="text-t-fg-gutter text-xs">
+          Priority is automatically mapped from the event severity. Use a self-hosted server or
+          ntfy.sh.
+        </p>
+      </template>
+
+      <!-- Email config -->
+      <template v-if="formType === 'email'">
+        <label class="block">
+          <span class="text-t-fg-dark text-sm">To</span>
+          <input
+            v-model="formEmailTo"
+            type="text"
+            placeholder="ops@example.com, oncall@example.com"
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+          />
+          <p class="text-t-fg-gutter mt-1 text-xs">comma-separated email addresses</p>
+        </label>
+        <label class="block">
+          <span class="text-t-fg-dark text-sm"
+            >Subject Template <span class="text-t-fg-gutter">(optional)</span></span
+          >
+          <input
+            v-model="formEmailSubjectTemplate"
+            type="text"
+            placeholder="[Taillight] {{.RuleName}}"
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 font-mono text-sm outline-none"
+          />
+          <p class="text-t-fg-gutter mt-1 text-xs">
+            Go text/template syntax. Leave empty for default subject.
+          </p>
+        </label>
+        <p class="text-t-fg-gutter text-xs">
+          SMTP server settings are configured globally in config.yml (smtp section).
+        </p>
+      </template>
+
+      <!-- Webhook config -->
+      <template v-if="formType === 'webhook'">
+        <label class="block">
+          <span class="text-t-fg-dark text-sm">URL</span>
+          <input
+            v-model="formWebhookURL"
+            type="url"
+            placeholder="https://example.com/webhook"
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+          />
+        </label>
+        <label class="block">
+          <span class="text-t-fg-dark text-sm">Method</span>
+          <div class="mt-1.5 flex gap-2">
+            <button
+              v-for="m in ['POST', 'PUT']"
+              :key="m"
+              class="border px-3 py-1.5 text-sm transition-all"
+              :class="
+                formWebhookMethod === m
+                  ? 'border-t-yellow text-t-yellow'
+                  : 'border-t-border text-t-fg-dark hover:text-t-fg'
+              "
+              @click="formWebhookMethod = m"
+            >
+              {{ m }}
+            </button>
+          </div>
+        </label>
+        <label class="block">
+          <span class="text-t-fg-dark text-sm"
+            >Headers <span class="text-t-fg-gutter">(JSON, optional)</span></span
+          >
+          <textarea
+            v-model="formWebhookHeaders"
+            rows="3"
+            placeholder='{"Authorization": "Bearer ..."}'
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 font-mono text-sm outline-none"
+          />
+        </label>
+        <label class="block">
+          <span class="text-t-fg-dark text-sm"
+            >Template <span class="text-t-fg-gutter">(Go text/template, optional)</span></span
+          >
+          <textarea
+            v-model="formWebhookTemplate"
+            rows="3"
+            placeholder="Leave empty for default JSON payload"
+            class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 font-mono text-sm outline-none"
+          />
+        </label>
+      </template>
+    </ModalShell>
   </div>
 </template>
-
-<style scoped>
-.modal-enter-active,
-.modal-leave-active {
-  transition: opacity 0.15s ease;
-}
-
-.modal-enter-from,
-.modal-leave-to {
-  opacity: 0;
-}
-</style>

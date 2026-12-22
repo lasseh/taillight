@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -61,10 +60,10 @@ func TestApplyAppLogFilter(t *testing.T) {
 			wantArgs: 2, // ERROR, FATAL
 		},
 		{
-			name:     "search uses FTS",
+			name:     "search covers msg and attrs",
 			filter:   model.AppLogFilter{Search: "connection refused"},
-			wantSQL:  []string{"search_vector @@ plainto_tsquery"},
-			wantArgs: 1,
+			wantSQL:  []string{"(msg ILIKE", "OR attrs::text ILIKE"},
+			wantArgs: 2,
 		},
 		{
 			name:     "from time",
@@ -106,67 +105,6 @@ func TestApplyAppLogFilter(t *testing.T) {
 			}
 			if len(args) != tt.wantArgs {
 				t.Errorf("got %d args, want %d; args: %v; sql: %s", len(args), tt.wantArgs, args, sql)
-			}
-		})
-	}
-}
-
-func TestAppLogLevelsAtOrAbove(t *testing.T) {
-	tests := []struct {
-		name    string
-		minRank int
-		want    []string
-	}{
-		{
-			name:    "rank 0 returns all levels",
-			minRank: 0,
-			want:    []string{"DEBUG", "ERROR", "FATAL", "INFO", "WARN"},
-		},
-		{
-			name:    "rank 1 returns INFO and above",
-			minRank: 1,
-			want:    []string{"ERROR", "FATAL", "INFO", "WARN"},
-		},
-		{
-			name:    "rank 2 returns WARN ERROR FATAL",
-			minRank: 2,
-			want:    []string{"ERROR", "FATAL", "WARN"},
-		},
-		{
-			name:    "rank 3 returns ERROR FATAL",
-			minRank: 3,
-			want:    []string{"ERROR", "FATAL"},
-		},
-		{
-			name:    "rank 4 returns only FATAL",
-			minRank: 4,
-			want:    []string{"FATAL"},
-		},
-		{
-			name:    "rank 5 returns nothing",
-			minRank: 5,
-			want:    nil,
-		},
-		{
-			name:    "negative rank returns all levels",
-			minRank: -1,
-			want:    []string{"DEBUG", "ERROR", "FATAL", "INFO", "WARN"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := appLogLevelsAtOrAbove(tt.minRank)
-			sort.Strings(got)
-			sort.Strings(tt.want)
-
-			if len(got) != len(tt.want) {
-				t.Fatalf("got %v, want %v", got, tt.want)
-			}
-			for i := range got {
-				if got[i] != tt.want[i] {
-					t.Errorf("got[%d] = %q, want %q", i, got[i], tt.want[i])
-				}
 			}
 		})
 	}

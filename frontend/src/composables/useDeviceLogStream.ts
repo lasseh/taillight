@@ -24,6 +24,8 @@ export function createDeviceLogStream<T extends { id: number }>(config: DeviceLo
   return function useDeviceLogStream(hostname: Ref<string>) {
     const events = ref<T[]>([]) as Ref<T[]>
     const connected = ref(false)
+    // Whether events holds the page of history. Until then live events wait.
+    const loaded = ref(false)
 
     const seenIds = new Set<number>()
     let stream: ReturnType<typeof createEventStream<T>> | null = null
@@ -31,11 +33,14 @@ export function createDeviceLogStream<T extends { id: number }>(config: DeviceLo
     let stopConnectedSync: (() => void) | null = null
     let stopResyncWatch: (() => void) | null = null
     let abortController: AbortController | null = null
-    let initialLoadComplete = false
+    let pending: T[] = []
     let loadVersion = 0
 
     function addEvent(event: T) {
-      if (!initialLoadComplete) return
+      if (!loaded.value) {
+        pending.push(event)
+        return
+      }
       if (seenIds.has(event.id)) return
       seenIds.add(event.id)
       events.value.unshift(event)
@@ -44,6 +49,13 @@ export function createDeviceLogStream<T extends { id: number }>(config: DeviceLo
         const removed = events.value.splice(200)
         for (const e of removed) seenIds.delete(e.id)
       }
+    }
+
+    function finishLoad() {
+      loaded.value = true
+      const waiting = pending
+      pending = []
+      waiting.forEach(addEvent)
     }
 
     async function fetchInitial(host: string) {
@@ -77,7 +89,8 @@ export function createDeviceLogStream<T extends { id: number }>(config: DeviceLo
         abortController.abort()
         abortController = null
       }
-      initialLoadComplete = false
+      loaded.value = false
+      pending = []
       connected.value = false
     }
 
@@ -102,18 +115,18 @@ export function createDeviceLogStream<T extends { id: number }>(config: DeviceLo
         stopResyncWatch = watch(stream.reconnectAfterGap, async () => {
           if (abortController) abortController.abort()
           const reload = ++loadVersion
-          initialLoadComplete = false
+          loaded.value = false
           events.value = []
           seenIds.clear()
           await fetchInitial(host)
           if (reload !== loadVersion) return
-          initialLoadComplete = true
+          finishLoad()
         })
         stream.start()
 
         await fetchInitial(host)
         if (version !== loadVersion) return
-        initialLoadComplete = true
+        finishLoad()
       },
       { immediate: true },
     )
@@ -122,6 +135,6 @@ export function createDeviceLogStream<T extends { id: number }>(config: DeviceLo
       cleanup()
     })
 
-    return { events, connected }
+    return { events, connected, loaded }
   }
 }

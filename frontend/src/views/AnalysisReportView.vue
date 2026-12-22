@@ -25,7 +25,6 @@ const report = ref<AnalysisReport | null>(null)
 // Hosts for the syslog feeds, services for applog; empty on a fleet-wide run.
 const reportScope = computed(() => (report.value ? scopeNames(report.value) : []))
 const loading = ref(true)
-const loadError = ref('')
 
 const confirmDelete = ref(false)
 const deleting = ref(false)
@@ -94,23 +93,19 @@ watch(
   },
 )
 
-// polling.start() does the initial fetch; we then read polling.error to surface
-// any failure, so we don't double-fetch on mount.
+// polling.start() does the initial fetch, so we don't double-fetch on mount.
 async function refresh() {
-  try {
-    await polling.start()
-    const e = polling.error.value
-    if (e instanceof ApiError && e.status === 404) {
-      loadError.value = 'report not found'
-    } else if (e) {
-      loadError.value = e instanceof Error ? e.message : 'failed to load report'
-    } else {
-      loadError.value = ''
-    }
-  } finally {
-    loading.value = false
-  }
+  await polling.start()
+  loading.value = false
 }
+
+// A failed refresh does not hide the report already on screen.
+const loadError = computed(() => {
+  const e = polling.error.value
+  if (!e || polling.data.value) return ''
+  if (e instanceof ApiError && e.status === 404) return 'report not found'
+  return e instanceof Error ? e.message : 'failed to load report'
+})
 
 async function deleteReport() {
   deleting.value = true

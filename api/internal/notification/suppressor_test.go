@@ -1,9 +1,11 @@
 package notification
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lasseh/taillight/internal/model"
@@ -137,46 +139,28 @@ func TestSuppressor_QuietWindowResets(t *testing.T) {
 	}
 }
 
-// TestSuppressor_LinearSilenceGrowth verifies silence grows linearly and is
-// capped at silenceMax.
+// TestSuppressor_LinearSilenceGrowth verifies the silence between messages
+// grows by the base silence each time and stops at silenceMax.
 func TestSuppressor_LinearSilenceGrowth(t *testing.T) {
-	s, mu, records := collectFlushes(t)
-	defer s.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var at []time.Duration
+		s := NewSuppressor(func(int64, string, Payload) { at = append(at, time.Since(start)) })
+		defer s.Stop()
 
-	silence := 40 * time.Millisecond
-	silenceMax := 100 * time.Millisecond
-
-	// Fire the initial alert.
-	s.Record(1, "host1", silence, silenceMax, 0, Payload{RuleName: "test"})
-
-	// Keep the fingerprint active across several silence windows.
-	// silence progression: 40 → 80 → 100 (cap) → 100 …
-	// We run ~400ms and inject events in each window.
-	deadline := time.Now().Add(400 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		s.Record(1, "host1", silence, silenceMax, 0, Payload{RuleName: "test"})
-		time.Sleep(20 * time.Millisecond)
-	}
-	// Give any pending digest time to fire.
-	time.Sleep(120 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-
-	// We expect: 1 alert + multiple digests. Check the first digest is after
-	// the base silence (~40ms) and later digests are spaced by >= silence +
-	// step, never exceeding silenceMax by much.
-	if len(*records) < 3 {
-		t.Fatalf("expected at least 3 flushes, got %d", len(*records))
-	}
-	if (*records)[0].payload.IsDigest {
-		t.Error("first flush should be alert")
-	}
-	for _, r := range (*records)[1:] {
-		if !r.payload.IsDigest {
-			t.Error("subsequent flushes should all be digests")
+		// An event every second for ten minutes keeps the fingerprint open.
+		for range 600 {
+			s.Record(1, "host1", time.Minute, 150*time.Second, 0, Payload{RuleName: "test"})
+			time.Sleep(time.Second)
+			synctest.Wait()
 		}
-	}
+
+		// Gaps of 60 s, 120 s, then 150 s for as long as events arrive.
+		want := []time.Duration{0, time.Minute, 3 * time.Minute, 330 * time.Second, 480 * time.Second}
+		if !slices.Equal(at, want) {
+			t.Errorf("messages sent at %v, want %v", at, want)
+		}
+	})
 }
 
 // TestSuppressor_CoalesceBatchesFirstAlert verifies the coalesce window folds

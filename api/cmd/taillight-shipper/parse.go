@@ -3,9 +3,9 @@ package main
 import (
 	"encoding/json"
 	"log/slog"
-	"strings"
 	"time"
 
+	"github.com/lasseh/taillight/internal/model"
 	"github.com/lasseh/taillight/pkg/logshipper"
 )
 
@@ -50,68 +50,86 @@ func jsonRecord(m map[string]any) slog.Record {
 	return r
 }
 
+// The extract functions remove a key only when they understand its value; any
+// other value ships as an attribute instead of disappearing.
+
+// extractTime reads an RFC 3339 string, or a number as pino writes it:
+// milliseconds since 1970, or seconds when it is too small for that.
 func extractTime(m map[string]any) time.Time {
 	for _, key := range []string{"time", "timestamp"} {
-		v, ok := m[key]
-		if !ok {
-			continue
-		}
-		delete(m, key)
-
-		s, ok := v.(string)
-		if !ok {
-			continue
-		}
-
-		t, err := time.Parse(time.RFC3339Nano, s)
-		if err != nil {
-			t, err = time.Parse(time.RFC3339, s)
-		}
-		if err == nil {
-			return t
+		switch v := m[key].(type) {
+		case string:
+			// RFC3339 also accepts fractional seconds when parsing.
+			if t, err := time.Parse(time.RFC3339, v); err == nil {
+				delete(m, key)
+				return t
+			}
+		case float64:
+			if v < 1e9 { // before 2001 as seconds, 1970 as milliseconds
+				continue
+			}
+			if v < 1e11 {
+				v *= 1000
+			}
+			if v > 1e14 { // microseconds or finer
+				continue
+			}
+			delete(m, key)
+			return time.UnixMilli(int64(v))
 		}
 	}
 	return time.Now()
 }
 
+// slogLevels maps the server's canonical level names to slog levels.
+var slogLevels = map[string]slog.Level{
+	"DEBUG": slog.LevelDebug,
+	"INFO":  slog.LevelInfo,
+	"WARN":  slog.LevelWarn,
+	"ERROR": slog.LevelError,
+	"FATAL": logshipper.LevelFatal,
+}
+
+// levelFromName reads every level name the ingest API accepts.
+func levelFromName(name string) (slog.Level, bool) {
+	canon, _ := model.NormalizeLevel(name)
+	level, ok := slogLevels[canon]
+	return level, ok
+}
+
+// extractLevel reads a level name, or one of the numbers pino and bunyan
+// write: 10 trace, 20 debug, 30 info, 40 warn, 50 error, 60 fatal.
 func extractLevel(m map[string]any) slog.Level {
-	v, ok := m["level"]
+	level, ok := slog.LevelInfo, false
+	switch v := m["level"].(type) {
+	case string:
+		level, ok = levelFromName(v)
+	case float64:
+		ok = v >= 10 && v < 70
+		switch {
+		case v >= 60:
+			level = logshipper.LevelFatal
+		case v >= 50:
+			level = slog.LevelError
+		case v >= 40:
+			level = slog.LevelWarn
+		case v >= 30:
+			level = slog.LevelInfo
+		default:
+			level = slog.LevelDebug
+		}
+	}
 	if !ok {
 		return slog.LevelInfo
 	}
 	delete(m, "level")
-
-	s, ok := v.(string)
-	if !ok {
-		return slog.LevelInfo
-	}
-
-	switch strings.ToUpper(s) {
-	case "TRACE", "DEBUG":
-		return slog.LevelDebug
-	case "INFO":
-		return slog.LevelInfo
-	case "WARN", "WARNING":
-		return slog.LevelWarn
-	case "ERROR":
-		return slog.LevelError
-	case "FATAL", "CRITICAL", "PANIC":
-		return logshipper.LevelFatal
-	default:
-		return slog.LevelInfo
-	}
+	return level
 }
 
 func extractString(m map[string]any, keys ...string) string {
 	for _, key := range keys {
-		v, ok := m[key]
-		if !ok {
-			continue
-		}
-		delete(m, key)
-
-		s, ok := v.(string)
-		if ok {
+		if s, ok := m[key].(string); ok {
+			delete(m, key)
 			return s
 		}
 	}

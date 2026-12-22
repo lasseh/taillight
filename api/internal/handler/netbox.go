@@ -52,6 +52,8 @@ const (
 	maxLookupConcurrency = 8
 )
 
+var errUnknownEntity = errors.New("unknown entity type")
+
 // EnrichNetlog handles GET /api/v1/netlog/{id}/netbox.
 //
 // It fetches the netlog event, extracts entities from its message + hostname
@@ -114,11 +116,12 @@ func (h *NetboxHandler) lookupOne(parent context.Context, ent netbox.Entity) net
 	defer cancel()
 
 	out := netbox.Lookup{Entity: ent}
+	var lookupErr error
 	switch ent.Type {
 	case netbox.EntityDevice:
 		d, err := h.client.LookupDevice(ctx, ent.Value)
 		if err != nil {
-			out.Error = err.Error()
+			lookupErr = err
 			break
 		}
 		if d != nil {
@@ -128,7 +131,7 @@ func (h *NetboxHandler) lookupOne(parent context.Context, ent netbox.Entity) net
 	case netbox.EntityIP:
 		ip, err := h.client.LookupIP(ctx, ent.Value)
 		if err != nil {
-			out.Error = err.Error()
+			lookupErr = err
 			break
 		}
 		if ip != nil {
@@ -138,7 +141,7 @@ func (h *NetboxHandler) lookupOne(parent context.Context, ent netbox.Entity) net
 	case netbox.EntityPrefix:
 		p, err := h.client.LookupPrefix(ctx, ent.Value)
 		if err != nil {
-			out.Error = err.Error()
+			lookupErr = err
 			break
 		}
 		if p != nil {
@@ -148,7 +151,7 @@ func (h *NetboxHandler) lookupOne(parent context.Context, ent netbox.Entity) net
 	case netbox.EntityASN:
 		a, err := h.client.LookupASN(ctx, ent.Value)
 		if err != nil {
-			out.Error = err.Error()
+			lookupErr = err
 			break
 		}
 		if a != nil {
@@ -158,7 +161,7 @@ func (h *NetboxHandler) lookupOne(parent context.Context, ent netbox.Entity) net
 	case netbox.EntityInterface:
 		iface, err := h.client.LookupInterface(ctx, ent.Context["device"], ent.Value)
 		if err != nil {
-			out.Error = err.Error()
+			lookupErr = err
 			break
 		}
 		if iface != nil {
@@ -166,11 +169,20 @@ func (h *NetboxHandler) lookupOne(parent context.Context, ent netbox.Entity) net
 			out.Data = &netbox.LookupData{Interface: iface}
 		}
 	default:
-		out.Error = "unknown entity type"
+		lookupErr = errUnknownEntity
 	}
 
-	if out.Error != "" {
-		h.logger.Warn("netbox lookup failed", "type", ent.Type, "value", ent.Value, "err", out.Error)
+	if lookupErr != nil {
+		// The error names the Netbox address, so it goes to the log only.
+		h.logger.Warn("netbox lookup failed", "type", ent.Type, "value", ent.Value, "err", lookupErr)
+		switch {
+		case errors.Is(lookupErr, errUnknownEntity):
+			out.Error = lookupErr.Error()
+		case errors.Is(lookupErr, context.DeadlineExceeded):
+			out.Error = "timed out"
+		default:
+			out.Error = "request failed"
+		}
 	}
 	return out
 }

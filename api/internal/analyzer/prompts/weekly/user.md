@@ -47,7 +47,7 @@ _Unavailable — this lookup failed for this run. Do not read it as "no volume."
 {{ end }}
 ## Severity Drift (current daily average vs 7-day daily average prior to this period)
 {{ range .SeverityComparison.Levels -}}
-- {{ .Label }} (sev {{ .Severity }}): current={{ printf "%.1f" .Current }}/day · baseline={{ printf "%.1f" .BaselineAvg }}/day · change={{ printf "%+.1f" .ChangePct }}%
+- {{ .Label }} (sev {{ .Severity }}): current={{ printf "%.1f" .Current }}/day · baseline={{ printf "%.1f" .BaselineAvg }}/day · change={{ if .BaselineAvg }}{{ printf "%+.1f" .ChangePct }}%{{ else }}no baseline{{ end }}
 {{ end }}
 {{- if index .Unavailable "top_programs" }}
 ## Top Programs
@@ -104,7 +104,7 @@ _None._
 ## Cross-Host Event Clusters
 _Unavailable — this lookup failed for this run. Do not read it as "no clusters."_
 {{- else if .EventClusters }}
-## Cross-Host Event Clusters (5-minute windows; ≥2 hosts firing the same msgid; max 8)
+## Cross-Host Event Clusters (5-minute windows; ≥2 hosts firing the same msgid; max 8, at most 3 windows per msgid)
 {{ range .EventClusters -}}
 - {{ .Bucket.Format "2006-01-02 15:04 UTC" }} — {{ .Total }} events across {{ .HostCount }} hosts [{{ capNames .Hosts .HostCount 64 }}]; msgids: [{{ capNames .MsgIDs .MsgIDCount 60 }}]
 {{ end }}
