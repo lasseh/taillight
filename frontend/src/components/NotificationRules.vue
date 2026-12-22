@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { api, ApiError } from '@/lib/api'
 import type { NotificationRule, NotificationChannel } from '@/types/notification'
-import { useFocusTrap } from '@/composables/useFocusTrap'
+import ModalShell from '@/components/ModalShell.vue'
 
 const rules = ref<NotificationRule[]>([])
 const channels = ref<NotificationChannel[]>([])
@@ -38,9 +38,6 @@ const formChannelIDs = ref<number[]>([])
 const formSilenceSeconds = ref(300)
 const formSilenceMaxSeconds = ref(900)
 const formCoalesceMS = ref(0)
-
-const modalEl = ref<HTMLElement | null>(null)
-useFocusTrap(modalEl)
 
 // Delete state.
 const confirmDelete = ref<number | null>(null)
@@ -403,328 +400,277 @@ onMounted(fetchData)
       </div>
     </template>
 
-    <!-- Modal overlay -->
-    <Teleport to="body">
-      <Transition name="modal">
-        <div
-          v-if="showModal"
-          class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 pt-10 pb-10"
-          @click.self="closeModal"
-        >
-          <div
-            ref="modalEl"
-            class="bg-t-bg-dark border-t-border w-full max-w-2xl rounded border shadow-xl"
+    <ModalShell
+      :open="showModal"
+      :title="editing ? 'Edit Rule' : 'Add Rule'"
+      :save-label="editing ? 'save changes' : 'create rule'"
+      :saving="saving"
+      :error="saveError"
+      @close="closeModal"
+      @save="saveRule"
+    >
+      <!-- Name -->
+      <label class="block">
+        <span class="text-t-fg-dark text-sm">Name</span>
+        <input
+          v-model="formName"
+          type="text"
+          placeholder="e.g. critical-srvlog-alerts"
+          class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+        />
+      </label>
+
+      <!-- Event kind -->
+      <label class="block">
+        <span class="text-t-fg-dark text-sm">Event Kind</span>
+        <div class="mt-1.5 flex gap-2">
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formEventKind === 'srvlog'
+                ? 'border-t-teal text-t-teal'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formEventKind = 'srvlog'"
           >
-            <!-- Modal header -->
-            <div class="border-t-border flex items-center justify-between border-b px-5 py-3">
-              <h3 class="text-t-fg text-sm font-semibold">
-                {{ editing ? 'Edit Rule' : 'Add Rule' }}
-              </h3>
-              <button class="text-t-fg-dark hover:text-t-fg text-xs" @click="closeModal">
-                close
-              </button>
-            </div>
+            Srvlog
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formEventKind === 'netlog'
+                ? 'border-t-fuchsia text-t-fuchsia'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formEventKind = 'netlog'"
+          >
+            Netlog
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formEventKind === 'applog'
+                ? 'border-t-magenta text-t-magenta'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formEventKind = 'applog'"
+          >
+            AppLog
+          </button>
+        </div>
+      </label>
 
-            <!-- Modal body -->
-            <div class="space-y-4 px-5 py-4">
-              <!-- Name -->
-              <label class="block">
-                <span class="text-t-fg-dark text-sm">Name</span>
-                <input
-                  v-model="formName"
-                  type="text"
-                  placeholder="e.g. critical-srvlog-alerts"
-                  class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                />
-              </label>
+      <!-- Enabled -->
+      <label class="flex items-center gap-2">
+        <input v-model="formEnabled" type="checkbox" class="accent-t-yellow" />
+        <span class="text-t-fg-dark text-sm">Enabled</span>
+      </label>
 
-              <!-- Event kind -->
-              <label class="block">
-                <span class="text-t-fg-dark text-sm">Event Kind</span>
-                <div class="mt-1.5 flex gap-2">
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formEventKind === 'srvlog'
-                        ? 'border-t-teal text-t-teal'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formEventKind = 'srvlog'"
-                  >
-                    Srvlog
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formEventKind === 'netlog'
-                        ? 'border-t-fuchsia text-t-fuchsia'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formEventKind = 'netlog'"
-                  >
-                    Netlog
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formEventKind === 'applog'
-                        ? 'border-t-magenta text-t-magenta'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formEventKind = 'applog'"
-                  >
-                    AppLog
-                  </button>
-                </div>
-              </label>
-
-              <!-- Enabled -->
-              <label class="flex items-center gap-2">
-                <input v-model="formEnabled" type="checkbox" class="accent-t-yellow" />
-                <span class="text-t-fg-dark text-sm">Enabled</span>
-              </label>
-
-              <!-- Srvlog/Netlog filters (shared syslog fields) -->
-              <template v-if="formEventKind === 'srvlog' || formEventKind === 'netlog'">
-                <div class="border-t-border space-y-3 border-t pt-3">
-                  <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                    >{{ formEventKind === 'netlog' ? 'Netlog' : 'Srvlog' }} Filters</span
-                  >
-                  <div class="grid grid-cols-2 gap-3">
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Hostname</span>
-                      <input
-                        v-model="formHostname"
-                        type="text"
-                        placeholder="router* or exact"
-                        class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      />
-                    </label>
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Program</span>
-                      <input
-                        v-model="formProgramname"
-                        type="text"
-                        placeholder="e.g. rpd, sshd"
-                        class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      />
-                    </label>
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Severity (exact)</span>
-                      <select
-                        v-model="formSeverity"
-                        class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      >
-                        <option value="">any</option>
-                        <option v-for="opt in severityOptions" :key="opt.value" :value="opt.value">
-                          {{ opt.label }}
-                        </option>
-                      </select>
-                    </label>
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Severity max</span>
-                      <select
-                        v-model="formSeverityMax"
-                        class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      >
-                        <option value="">any</option>
-                        <option v-for="opt in severityOptions" :key="opt.value" :value="opt.value">
-                          {{ opt.label }}
-                        </option>
-                      </select>
-                    </label>
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Syslog Tag</span>
-                      <input
-                        v-model="formSyslogTag"
-                        type="text"
-                        placeholder="e.g. rpd[1234]"
-                        class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      />
-                    </label>
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Message ID</span>
-                      <input
-                        v-model="formMsgID"
-                        type="text"
-                        placeholder="e.g. BGP_PREFIX_*"
-                        class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      />
-                    </label>
-                  </div>
-                </div>
-              </template>
-
-              <!-- AppLog filters -->
-              <template v-if="formEventKind === 'applog'">
-                <div class="border-t-border space-y-3 border-t pt-3">
-                  <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                    >AppLog Filters</span
-                  >
-                  <div class="grid grid-cols-2 gap-3">
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Service</span>
-                      <input
-                        v-model="formService"
-                        type="text"
-                        placeholder="e.g. api-gateway"
-                        class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      />
-                    </label>
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Component</span>
-                      <input
-                        v-model="formComponent"
-                        type="text"
-                        placeholder="e.g. auth"
-                        class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      />
-                    </label>
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Host</span>
-                      <input
-                        v-model="formHost"
-                        type="text"
-                        placeholder="e.g. web1.example.com"
-                        class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      />
-                    </label>
-                    <label class="block">
-                      <span class="text-t-fg-dark text-xs">Level (minimum)</span>
-                      <select
-                        v-model="formLevel"
-                        class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                      >
-                        <option value="">any</option>
-                        <option v-for="l in levelOptions" :key="l" :value="l">{{ l }}</option>
-                      </select>
-                    </label>
-                  </div>
-                </div>
-              </template>
-
-              <!-- Search (shared) -->
-              <label class="block">
-                <span class="text-t-fg-dark text-sm">Message Search</span>
-                <input
-                  v-model="formSearch"
-                  type="text"
-                  placeholder="text to search in message body"
-                  class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                />
-              </label>
-
-              <!-- Channels -->
-              <div class="border-t-border space-y-2 border-t pt-3">
-                <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                  >Channels</span
-                >
-                <div v-if="channels.length === 0" class="text-t-fg-gutter text-sm">
-                  no channels configured — create one first
-                </div>
-                <div v-else class="flex flex-wrap gap-2">
-                  <button
-                    v-for="ch in channels"
-                    :key="ch.id"
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formChannelIDs.includes(ch.id)
-                        ? 'border-t-yellow text-t-yellow'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
-                    "
-                    @click="toggleChannel(ch.id)"
-                  >
-                    <span
-                      class="mr-1.5 inline-block h-1.5 w-1.5 rounded-full"
-                      :class="channelDotClass(ch.type)"
-                    />
-                    {{ ch.name }}
-                  </button>
-                </div>
-              </div>
-
-              <!-- Silence / Coalesce -->
-              <div class="border-t-border space-y-3 border-t pt-3">
-                <div>
-                  <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                    >Suppression</span
-                  >
-                  <p class="text-t-fg-gutter mt-1 text-xs">
-                    First match fires immediately. Events during silence are counted and emitted as
-                    one digest when the window closes. Silence grows linearly (by the base value
-                    each flush) up to the cap.
-                  </p>
-                </div>
-                <div class="grid grid-cols-2 gap-3">
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Silence (seconds)</span>
-                    <input
-                      v-model.number="formSilenceSeconds"
-                      type="number"
-                      min="0"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    />
-                    <span class="text-t-fg-gutter text-xs">default 300 (5m)</span>
-                  </label>
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Silence cap (seconds)</span>
-                    <input
-                      v-model.number="formSilenceMaxSeconds"
-                      type="number"
-                      min="0"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    />
-                    <span class="text-t-fg-gutter text-xs">default 900 (15m)</span>
-                  </label>
-                </div>
-                <label class="block">
-                  <span class="text-t-fg-dark text-xs">Coalesce (milliseconds)</span>
-                  <input
-                    v-model.number="formCoalesceMS"
-                    type="number"
-                    min="0"
-                    class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                  />
-                  <span class="text-t-fg-gutter text-xs"
-                    >advanced · 0 = fire first match immediately. Small values (100–1000ms) fold
-                    batched log floods into the first alert.</span
-                  >
-                </label>
-              </div>
-            </div>
-
-            <!-- Modal footer -->
-            <div class="border-t-border flex items-center gap-3 border-t px-5 py-3">
-              <button
-                class="bg-t-bg-highlight text-t-fg hover:brightness-125 border-t-border border px-4 py-2 text-sm transition-all"
-                :disabled="saving"
-                @click="saveRule"
+      <!-- Srvlog/Netlog filters (shared syslog fields) -->
+      <template v-if="formEventKind === 'srvlog' || formEventKind === 'netlog'">
+        <div class="border-t-border space-y-3 border-t pt-3">
+          <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
+            >{{ formEventKind === 'netlog' ? 'Netlog' : 'Srvlog' }} Filters</span
+          >
+          <div class="grid grid-cols-2 gap-3">
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Hostname</span>
+              <input
+                v-model="formHostname"
+                type="text"
+                placeholder="router* or exact"
+                class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+              />
+            </label>
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Program</span>
+              <input
+                v-model="formProgramname"
+                type="text"
+                placeholder="e.g. rpd, sshd"
+                class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+              />
+            </label>
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Severity (exact)</span>
+              <select
+                v-model="formSeverity"
+                class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
               >
-                {{ saving ? 'saving...' : editing ? 'save changes' : 'create rule' }}
-              </button>
-              <button
-                class="text-t-fg-dark hover:text-t-fg text-sm transition-colors"
-                @click="closeModal"
+                <option value="">any</option>
+                <option v-for="opt in severityOptions" :key="opt.value" :value="opt.value">
+                  {{ opt.label }}
+                </option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Severity max</span>
+              <select
+                v-model="formSeverityMax"
+                class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
               >
-                cancel
-              </button>
-              <span v-if="saveError" class="text-t-red text-sm">{{ saveError }}</span>
-            </div>
+                <option value="">any</option>
+                <option v-for="opt in severityOptions" :key="opt.value" :value="opt.value">
+                  {{ opt.label }}
+                </option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Syslog Tag</span>
+              <input
+                v-model="formSyslogTag"
+                type="text"
+                placeholder="e.g. rpd[1234]"
+                class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+              />
+            </label>
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Message ID</span>
+              <input
+                v-model="formMsgID"
+                type="text"
+                placeholder="e.g. BGP_PREFIX_*"
+                class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+              />
+            </label>
           </div>
         </div>
-      </Transition>
-    </Teleport>
+      </template>
+
+      <!-- AppLog filters -->
+      <template v-if="formEventKind === 'applog'">
+        <div class="border-t-border space-y-3 border-t pt-3">
+          <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
+            >AppLog Filters</span
+          >
+          <div class="grid grid-cols-2 gap-3">
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Service</span>
+              <input
+                v-model="formService"
+                type="text"
+                placeholder="e.g. api-gateway"
+                class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+              />
+            </label>
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Component</span>
+              <input
+                v-model="formComponent"
+                type="text"
+                placeholder="e.g. auth"
+                class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+              />
+            </label>
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Host</span>
+              <input
+                v-model="formHost"
+                type="text"
+                placeholder="e.g. web1.example.com"
+                class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+              />
+            </label>
+            <label class="block">
+              <span class="text-t-fg-dark text-xs">Level (minimum)</span>
+              <select
+                v-model="formLevel"
+                class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+              >
+                <option value="">any</option>
+                <option v-for="l in levelOptions" :key="l" :value="l">{{ l }}</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </template>
+
+      <!-- Search (shared) -->
+      <label class="block">
+        <span class="text-t-fg-dark text-sm">Message Search</span>
+        <input
+          v-model="formSearch"
+          type="text"
+          placeholder="text to search in message body"
+          class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+        />
+      </label>
+
+      <!-- Channels -->
+      <div class="border-t-border space-y-2 border-t pt-3">
+        <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider">Channels</span>
+        <div v-if="channels.length === 0" class="text-t-fg-gutter text-sm">
+          no channels configured — create one first
+        </div>
+        <div v-else class="flex flex-wrap gap-2">
+          <button
+            v-for="ch in channels"
+            :key="ch.id"
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formChannelIDs.includes(ch.id)
+                ? 'border-t-yellow text-t-yellow'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
+            "
+            @click="toggleChannel(ch.id)"
+          >
+            <span
+              class="mr-1.5 inline-block h-1.5 w-1.5 rounded-full"
+              :class="channelDotClass(ch.type)"
+            />
+            {{ ch.name }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Silence / Coalesce -->
+      <div class="border-t-border space-y-3 border-t pt-3">
+        <div>
+          <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
+            >Suppression</span
+          >
+          <p class="text-t-fg-gutter mt-1 text-xs">
+            First match fires immediately. Events during silence are counted and emitted as one
+            digest when the window closes. Silence grows linearly (by the base value each flush) up
+            to the cap.
+          </p>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Silence (seconds)</span>
+            <input
+              v-model.number="formSilenceSeconds"
+              type="number"
+              min="0"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            />
+            <span class="text-t-fg-gutter text-xs">default 300 (5m)</span>
+          </label>
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Silence cap (seconds)</span>
+            <input
+              v-model.number="formSilenceMaxSeconds"
+              type="number"
+              min="0"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            />
+            <span class="text-t-fg-gutter text-xs">default 900 (15m)</span>
+          </label>
+        </div>
+        <label class="block">
+          <span class="text-t-fg-dark text-xs">Coalesce (milliseconds)</span>
+          <input
+            v-model.number="formCoalesceMS"
+            type="number"
+            min="0"
+            class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+          />
+          <span class="text-t-fg-gutter text-xs"
+            >advanced · 0 = fire first match immediately. Small values (100–1000ms) fold batched log
+            floods into the first alert.</span
+          >
+        </label>
+      </div>
+    </ModalShell>
   </div>
 </template>
-
-<style scoped>
-.modal-enter-active,
-.modal-leave-active {
-  transition: opacity 0.15s ease;
-}
-
-.modal-enter-from,
-.modal-leave-to {
-  opacity: 0;
-}
-</style>

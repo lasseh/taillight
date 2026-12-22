@@ -3,7 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { api, ApiError } from '@/lib/api'
 import type { SummarySchedule } from '@/types/summary'
 import type { NotificationChannel } from '@/types/notification'
-import { useFocusTrap } from '@/composables/useFocusTrap'
+import ModalShell from '@/components/ModalShell.vue'
 
 const schedules = ref<SummarySchedule[]>([])
 const channels = ref<NotificationChannel[]>([])
@@ -27,9 +27,6 @@ const formSeverityMax = ref('')
 const formHostname = ref('')
 const formTopN = ref(25)
 const formChannelIDs = ref<number[]>([])
-
-const modalEl = ref<HTMLElement | null>(null)
-useFocusTrap(modalEl)
 
 const confirmDelete = ref<number | null>(null)
 const deleteError = ref('')
@@ -453,281 +450,226 @@ onMounted(fetchData)
       </div>
     </template>
 
-    <!-- Modal overlay -->
-    <Teleport to="body">
-      <Transition name="modal">
-        <div
-          v-if="showModal"
-          class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 pt-10 pb-10"
-          @click.self="closeModal"
-        >
-          <div
-            ref="modalEl"
-            class="bg-t-bg-dark border-t-border w-full max-w-2xl rounded border shadow-xl"
+    <ModalShell
+      :open="showModal"
+      :title="editing ? 'Edit Schedule' : 'Add Schedule'"
+      :save-label="editing ? 'save changes' : 'create schedule'"
+      :saving="saving"
+      :error="saveError"
+      @close="closeModal"
+      @save="saveSchedule"
+    >
+      <!-- Name -->
+      <label class="block">
+        <span class="text-t-fg-dark text-sm">Name</span>
+        <input
+          v-model="formName"
+          type="text"
+          placeholder="e.g. daily-ops-summary"
+          class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
+        />
+      </label>
+
+      <!-- Enabled -->
+      <label class="flex items-center gap-2">
+        <input v-model="formEnabled" type="checkbox" class="accent-t-yellow" />
+        <span class="text-t-fg-dark text-sm">Enabled</span>
+      </label>
+
+      <!-- Schedule section -->
+      <div class="border-t-border space-y-3 border-t pt-3">
+        <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider">Schedule</span>
+
+        <!-- Frequency -->
+        <div class="flex gap-2">
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formFrequency === 'daily'
+                ? 'border-t-green text-t-green'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formFrequency = 'daily'"
           >
-            <!-- Modal header -->
-            <div class="border-t-border flex items-center justify-between border-b px-5 py-3">
-              <h3 class="text-t-fg text-sm font-semibold">
-                {{ editing ? 'Edit Schedule' : 'Add Schedule' }}
-              </h3>
-              <button class="text-t-fg-dark hover:text-t-fg text-xs" @click="closeModal">
-                close
-              </button>
-            </div>
+            Daily
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formFrequency === 'weekly'
+                ? 'border-t-blue text-t-blue'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formFrequency = 'weekly'"
+          >
+            Weekly
+          </button>
+          <button
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formFrequency === 'monthly'
+                ? 'border-t-purple text-t-purple'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg'
+            "
+            @click="formFrequency = 'monthly'"
+          >
+            Monthly
+          </button>
+        </div>
 
-            <!-- Modal body -->
-            <div class="space-y-4 px-5 py-4">
-              <!-- Name -->
-              <label class="block">
-                <span class="text-t-fg-dark text-sm">Name</span>
-                <input
-                  v-model="formName"
-                  type="text"
-                  placeholder="e.g. daily-ops-summary"
-                  class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-3 py-2 text-sm outline-none"
-                />
-              </label>
+        <div class="grid grid-cols-2 gap-3">
+          <!-- Day of week (weekly) -->
+          <label v-if="formFrequency === 'weekly'" class="block">
+            <span class="text-t-fg-dark text-xs">Day of Week</span>
+            <select
+              v-model.number="formDayOfWeek"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            >
+              <option v-for="(label, idx) in dayOfWeekLabels" :key="idx" :value="idx">
+                {{ label }}
+              </option>
+            </select>
+          </label>
 
-              <!-- Enabled -->
-              <label class="flex items-center gap-2">
-                <input v-model="formEnabled" type="checkbox" class="accent-t-yellow" />
-                <span class="text-t-fg-dark text-sm">Enabled</span>
-              </label>
+          <!-- Day of month (monthly) -->
+          <label v-if="formFrequency === 'monthly'" class="block">
+            <span class="text-t-fg-dark text-xs">Day of Month</span>
+            <select
+              v-model.number="formDayOfMonth"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            >
+              <option v-for="d in 28" :key="d" :value="d">{{ d }}</option>
+            </select>
+          </label>
 
-              <!-- Schedule section -->
-              <div class="border-t-border space-y-3 border-t pt-3">
-                <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                  >Schedule</span
-                >
+          <!-- Time -->
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Time</span>
+            <input
+              v-model="formTimeOfDay"
+              type="time"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            />
+          </label>
 
-                <!-- Frequency -->
-                <div class="flex gap-2">
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formFrequency === 'daily'
-                        ? 'border-t-green text-t-green'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formFrequency = 'daily'"
-                  >
-                    Daily
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formFrequency === 'weekly'
-                        ? 'border-t-blue text-t-blue'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formFrequency = 'weekly'"
-                  >
-                    Weekly
-                  </button>
-                  <button
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formFrequency === 'monthly'
-                        ? 'border-t-purple text-t-purple'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                    "
-                    @click="formFrequency = 'monthly'"
-                  >
-                    Monthly
-                  </button>
-                </div>
+          <!-- Timezone -->
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Timezone</span>
+            <select
+              v-model="formTimezone"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            >
+              <option v-for="tz in timezones" :key="tz" :value="tz">{{ tz }}</option>
+            </select>
+          </label>
+        </div>
+      </div>
 
-                <div class="grid grid-cols-2 gap-3">
-                  <!-- Day of week (weekly) -->
-                  <label v-if="formFrequency === 'weekly'" class="block">
-                    <span class="text-t-fg-dark text-xs">Day of Week</span>
-                    <select
-                      v-model.number="formDayOfWeek"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    >
-                      <option v-for="(label, idx) in dayOfWeekLabels" :key="idx" :value="idx">
-                        {{ label }}
-                      </option>
-                    </select>
-                  </label>
+      <!-- Scope section -->
+      <div class="border-t-border space-y-3 border-t pt-3">
+        <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider">Scope</span>
 
-                  <!-- Day of month (monthly) -->
-                  <label v-if="formFrequency === 'monthly'" class="block">
-                    <span class="text-t-fg-dark text-xs">Day of Month</span>
-                    <select
-                      v-model.number="formDayOfMonth"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    >
-                      <option v-for="d in 28" :key="d" :value="d">{{ d }}</option>
-                    </select>
-                  </label>
-
-                  <!-- Time -->
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Time</span>
-                    <input
-                      v-model="formTimeOfDay"
-                      type="time"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    />
-                  </label>
-
-                  <!-- Timezone -->
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Timezone</span>
-                    <select
-                      v-model="formTimezone"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    >
-                      <option v-for="tz in timezones" :key="tz" :value="tz">{{ tz }}</option>
-                    </select>
-                  </label>
-                </div>
-              </div>
-
-              <!-- Scope section -->
-              <div class="border-t-border space-y-3 border-t pt-3">
-                <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                  >Scope</span
-                >
-
-                <!-- Event kinds (multi-select) -->
-                <div>
-                  <span class="text-t-fg-dark mb-1.5 block text-xs">Event Kinds</span>
-                  <div class="flex gap-2">
-                    <button
-                      class="border px-3 py-1.5 text-sm transition-all"
-                      :class="
-                        formEventKinds.includes('srvlog')
-                          ? 'border-t-teal text-t-teal'
-                          : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                      "
-                      @click="toggleEventKind('srvlog')"
-                    >
-                      Srvlog
-                    </button>
-                    <button
-                      class="border px-3 py-1.5 text-sm transition-all"
-                      :class="
-                        formEventKinds.includes('netlog')
-                          ? 'border-t-fuchsia text-t-fuchsia'
-                          : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                      "
-                      @click="toggleEventKind('netlog')"
-                    >
-                      Netlog
-                    </button>
-                    <button
-                      class="border px-3 py-1.5 text-sm transition-all"
-                      :class="
-                        formEventKinds.includes('applog')
-                          ? 'border-t-magenta text-t-magenta'
-                          : 'border-t-border text-t-fg-dark hover:text-t-fg'
-                      "
-                      @click="toggleEventKind('applog')"
-                    >
-                      AppLog
-                    </button>
-                  </div>
-                </div>
-
-                <div class="grid grid-cols-2 gap-3">
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Severity (max)</span>
-                    <select
-                      v-model="formSeverityMax"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    >
-                      <option value="">all</option>
-                      <option v-for="opt in severityOptions" :key="opt.value" :value="opt.value">
-                        {{ opt.label }}
-                      </option>
-                    </select>
-                  </label>
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Hostname (optional)</span>
-                    <input
-                      v-model="formHostname"
-                      type="text"
-                      placeholder="scope to specific host"
-                      class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    />
-                  </label>
-                  <label class="block">
-                    <span class="text-t-fg-dark text-xs">Top N Issues</span>
-                    <input
-                      v-model.number="formTopN"
-                      type="number"
-                      min="1"
-                      max="100"
-                      class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <!-- Channels -->
-              <div class="border-t-border space-y-2 border-t pt-3">
-                <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider"
-                  >Channels</span
-                >
-                <div v-if="channels.length === 0" class="text-t-fg-gutter text-sm">
-                  no channels configured — create one first
-                </div>
-                <div v-else class="flex flex-wrap gap-2">
-                  <button
-                    v-for="ch in channels"
-                    :key="ch.id"
-                    class="border px-3 py-1.5 text-sm transition-all"
-                    :class="
-                      formChannelIDs.includes(ch.id)
-                        ? 'border-t-yellow text-t-yellow'
-                        : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
-                    "
-                    @click="toggleChannel(ch.id)"
-                  >
-                    <span
-                      class="mr-1.5 inline-block h-1.5 w-1.5 rounded-full"
-                      :class="channelDotClass(ch.type)"
-                    />
-                    {{ ch.name }}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Modal footer -->
-            <div class="border-t-border flex items-center gap-3 border-t px-5 py-3">
-              <button
-                class="bg-t-bg-highlight text-t-fg hover:brightness-125 border-t-border border px-4 py-2 text-sm transition-all"
-                :disabled="saving"
-                @click="saveSchedule"
-              >
-                {{ saving ? 'saving...' : editing ? 'save changes' : 'create schedule' }}
-              </button>
-              <button
-                class="text-t-fg-dark hover:text-t-fg text-sm transition-colors"
-                @click="closeModal"
-              >
-                cancel
-              </button>
-              <span v-if="saveError" class="text-t-red text-sm">{{ saveError }}</span>
-            </div>
+        <!-- Event kinds (multi-select) -->
+        <div>
+          <span class="text-t-fg-dark mb-1.5 block text-xs">Event Kinds</span>
+          <div class="flex gap-2">
+            <button
+              class="border px-3 py-1.5 text-sm transition-all"
+              :class="
+                formEventKinds.includes('srvlog')
+                  ? 'border-t-teal text-t-teal'
+                  : 'border-t-border text-t-fg-dark hover:text-t-fg'
+              "
+              @click="toggleEventKind('srvlog')"
+            >
+              Srvlog
+            </button>
+            <button
+              class="border px-3 py-1.5 text-sm transition-all"
+              :class="
+                formEventKinds.includes('netlog')
+                  ? 'border-t-fuchsia text-t-fuchsia'
+                  : 'border-t-border text-t-fg-dark hover:text-t-fg'
+              "
+              @click="toggleEventKind('netlog')"
+            >
+              Netlog
+            </button>
+            <button
+              class="border px-3 py-1.5 text-sm transition-all"
+              :class="
+                formEventKinds.includes('applog')
+                  ? 'border-t-magenta text-t-magenta'
+                  : 'border-t-border text-t-fg-dark hover:text-t-fg'
+              "
+              @click="toggleEventKind('applog')"
+            >
+              AppLog
+            </button>
           </div>
         </div>
-      </Transition>
-    </Teleport>
+
+        <div class="grid grid-cols-2 gap-3">
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Severity (max)</span>
+            <select
+              v-model="formSeverityMax"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            >
+              <option value="">all</option>
+              <option v-for="opt in severityOptions" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Hostname (top issues only)</span>
+            <input
+              v-model="formHostname"
+              type="text"
+              placeholder="scope to specific host"
+              class="bg-t-bg border-t-border text-t-fg placeholder:text-t-fg-gutter focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            />
+          </label>
+          <label class="block">
+            <span class="text-t-fg-dark text-xs">Top N Issues</span>
+            <input
+              v-model.number="formTopN"
+              type="number"
+              min="1"
+              max="100"
+              class="bg-t-bg border-t-border text-t-fg focus:border-t-yellow mt-1 block w-full border px-2 py-1.5 text-sm outline-none"
+            />
+          </label>
+        </div>
+      </div>
+
+      <!-- Channels -->
+      <div class="border-t-border space-y-2 border-t pt-3">
+        <span class="text-t-fg-dark text-xs font-semibold uppercase tracking-wider">Channels</span>
+        <div v-if="channels.length === 0" class="text-t-fg-gutter text-sm">
+          no channels configured — create one first
+        </div>
+        <div v-else class="flex flex-wrap gap-2">
+          <button
+            v-for="ch in channels"
+            :key="ch.id"
+            class="border px-3 py-1.5 text-sm transition-all"
+            :class="
+              formChannelIDs.includes(ch.id)
+                ? 'border-t-yellow text-t-yellow'
+                : 'border-t-border text-t-fg-dark hover:text-t-fg hover:border-t-fg-dark'
+            "
+            @click="toggleChannel(ch.id)"
+          >
+            <span
+              class="mr-1.5 inline-block h-1.5 w-1.5 rounded-full"
+              :class="channelDotClass(ch.type)"
+            />
+            {{ ch.name }}
+          </button>
+        </div>
+      </div>
+    </ModalShell>
   </div>
 </template>
-
-<style scoped>
-.modal-enter-active,
-.modal-leave-active {
-  transition: opacity 0.15s ease;
-}
-
-.modal-enter-from,
-.modal-leave-to {
-  opacity: 0;
-}
-</style>
