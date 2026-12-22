@@ -5,6 +5,7 @@ import { useAppLogFilterStore } from '@/stores/applog-filters'
 import { useAppLogMetaStore } from '@/stores/applog-meta'
 import { levelOptions } from '@/lib/applog-constants'
 import FilterSelect from '@/components/FilterSelect.vue'
+import HiddenFilters from '@/components/HiddenFilters.vue'
 import DateRangePicker from '@/components/DateRangePicker.vue'
 import { config } from '@/lib/config'
 
@@ -62,6 +63,10 @@ function exportCSV() {
       <span v-if="activeFilterCount" class="bg-t-blue/20 text-t-blue rounded-full px-1.5 text-xs">{{
         activeFilterCount
       }}</span>
+      <HiddenFilters
+        :filters="filterStore.activeFilters"
+        @remove="filterStore.filters[$event as keyof typeof filterStore.filters] = ''"
+      />
     </div>
     <div class="flex items-center gap-3">
       <button
@@ -186,6 +191,11 @@ function exportCSV() {
         class="bg-t-bg-dark border-t-border text-t-fg placeholder:text-t-fg-gutter hover:border-t-terminal focus:border-t-blue w-64 border px-2 py-0.5 text-xs outline-none"
       />
     </label>
+
+    <HiddenFilters
+      :filters="filterStore.activeFilters"
+      @remove="filterStore.filters[$event as keyof typeof filterStore.filters] = ''"
+    />
 
     <button
       v-if="filterStore.hasActiveFilters"
