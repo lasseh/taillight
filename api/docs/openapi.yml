@@ -1011,8 +1011,9 @@ paths:
         event's message and hostname and looks up the first 32 in Netbox,
         starting with the hostname's device. `entities` lists everything
         extracted; `lookups` covers only the entities looked up. Per-entity
-        failures are reported via `lookups[].error`; they don't fail the
-        request. Registered only when the Netbox integration is configured.
+        failures are reported via `lookups[].error` as `timed out` or
+        `request failed`; they don't fail the request. Registered only when
+        the Netbox integration is configured.
       parameters:
         - $ref: "#/components/parameters/IntID"
       responses:
@@ -4283,4 +4284,6 @@ components:
             `prefix`, `asn`, or `interface` is set; omitted when not found.
         error:
           type: string
-          description: Per-entity lookup failure; omitted on success
+          description: |
+            Coarse reason a lookup failed, `timed out` or `request failed`;
+            omitted on success. The detail is in the server log only.

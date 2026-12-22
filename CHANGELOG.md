@@ -280,6 +280,8 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Security
 
+- Netbox lookup errors in `GET /api/v1/netlog/{id}/netbox` are now `timed out` or `request failed`; the detail, which names the Netbox address, is logged only
+- The example reverse proxies and the bundled frontend proxy overwrite `X-Real-IP`, `X-Forwarded-Proto` and `X-Request-ID` on the stream routes too, so a client can no longer supply its own values there
 - An API key needs the `read` scope for `GET /api/v1/auth/me` and `GET /api/v1/auth/keys`, and user management is session-only. A local user who is not an admin can now change their own password; the route used to refuse them. **Upgrade:** automation that manages users with an admin key must use an admin session or `taillight useradd`
 - Device log pages reload their history when the live stream reports a gap (a `resync` or a long outage), as the feed pages already did. A live stream that drops soon after connecting now backs off instead of reconnecting every second; the backoff resets once a connection has stayed up for 30 seconds
 - A webhook's custom template that fails on an event's fields, and a permanent SMTP refusal at the end of a message, now fail only that notification and no longer count toward the channel's circuit breaker
