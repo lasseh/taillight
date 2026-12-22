@@ -647,8 +647,7 @@ The router's `beforeEach` hook redirects unauthenticated users to `/login` unles
 ### rsyslog
 
 - **Main queue** -- LinkedList queue, 50,000 entries, 5 GB disk overflow, 4 worker threads.
-- **Discard policy** -- At 45,000 entries (90%), info/debug messages are discarded first.
-- **PostgreSQL queues** -- One per feed: 50,000 entries, 2 GB disk, 4 workers, 128 INSERTs per batch transaction, infinite retry.
+- **PostgreSQL queues** -- Network messages go straight to these, not through the main queue. One per feed: 50,000 entries, 2 GB disk, 4 workers, 128 INSERTs per batch transaction, infinite retry.
 - **UDP threads** -- 8 receiver threads with batch size 128 for high-throughput UDP ingestion.
 - **TCP sessions** -- Capped (200 netlog / 500 srvlog) to prevent fd exhaustion.
 

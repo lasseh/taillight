@@ -214,6 +214,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- rsyslog: the file with critical netlog messages is rotated at 10 MB. It grew without limit
 - Docker Compose passes the secrets set in `.env` on to the API. The example config no longer ships the API's own logs, which were refused without an API key
 - Digests: messages that differ only in a number or an address count as one top issue. Saving a digest schedule returns its time as it was given
 - A request stopped by the 30 second timeout is logged, and `serve` exits with an error when it cannot listen on its port
