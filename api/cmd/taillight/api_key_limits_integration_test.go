@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -53,11 +54,29 @@ func newKey(t *testing.T, router http.Handler, session *http.Cookie, scopes stri
 	return resp.Key, resp.KeyInfo.ID
 }
 
-// meStatus returns the status of GET /auth/me with key, which shows whether
-// the key still authenticates.
-func meStatus(t *testing.T, router http.Handler, key string) int {
+// keyWorks reports whether key still authenticates. A live key without the
+// read scope gets 403 from GET /auth/me, a revoked one 401.
+func keyWorks(t *testing.T, router http.Handler, key string) bool {
 	t.Helper()
-	return call(t, router, http.MethodGet, "/api/v1/auth/me", "", key, nil).Code
+	code := call(t, router, http.MethodGet, "/api/v1/auth/me", "", key, nil).Code
+	if code != http.StatusOK && code != http.StatusForbidden && code != http.StatusUnauthorized {
+		t.Fatalf("GET /auth/me = %d, want 200, 401 or 403", code)
+	}
+	return code != http.StatusUnauthorized
+}
+
+// storeKeyFor adds an API key with any scopes, none included, for an existing
+// user. The API refuses to mint a key without scopes.
+func storeKeyFor(t *testing.T, authStore *postgres.AuthStore, u model.User, scopes ...string) string {
+	t.Helper()
+	key, hash, prefix, err := auth.GenerateAPIKey()
+	if err != nil {
+		t.Fatalf("GenerateAPIKey: %v", err)
+	}
+	if _, err := authStore.CreateAPIKey(context.Background(), u.ID.Bytes, "stored", hash, prefix, append([]string{}, scopes...), nil); err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	return key
 }
 
 // TestIntegration_KeysCannotMintKeys verifies on the production router that
@@ -97,9 +116,123 @@ func TestIntegration_KeysCannotMintKeys(t *testing.T) {
 	}
 }
 
+// TestIntegration_KeyReadsNeedReadScope verifies on the production router that
+// the account reads refuse a key without the read scope.
+func TestIntegration_KeyReadsNeedReadScope(t *testing.T) {
+	router, _, authStore := authTestRouter(t, nil)
+	alice, session := storeSession(t, authStore, "alice", true)
+
+	tests := []struct {
+		name    string
+		key     string
+		session *http.Cookie
+		want    int
+	}{
+		{"ingest key", storeKeyFor(t, authStore, alice, "ingest"), nil, http.StatusForbidden},
+		{"key without scopes", storeKeyFor(t, authStore, alice), nil, http.StatusForbidden},
+		{"read key", storeKeyFor(t, authStore, alice, "read"), nil, http.StatusOK},
+		{"admin key", storeKeyFor(t, authStore, alice, "admin"), nil, http.StatusOK},
+		{"session", "", session, http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, path := range []string{"/api/v1/auth/me", "/api/v1/auth/keys"} {
+				if rec := call(t, router, http.MethodGet, path, "", tt.key, tt.session); rec.Code != tt.want {
+					t.Errorf("GET %s = %d, want %d", path, rec.Code, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// TestIntegration_UserManagementNeedsAdminSession verifies on the production
+// router that no API key manages users, and that an admin session does.
+func TestIntegration_UserManagementNeedsAdminSession(t *testing.T) {
+	router, pool, authStore := authTestRouter(t, nil)
+	alice, adminSession := storeSession(t, authStore, "alice", true)
+	bob, userSession := storeSession(t, authStore, "bob", false)
+	target := "/api/v1/auth/users/" + uuidString(bob)
+	routes := []struct {
+		method, path, body string
+		want               int // from an admin session
+	}{
+		{http.MethodGet, "/api/v1/auth/users", "", http.StatusOK},
+		{http.MethodPost, "/api/v1/auth/users", `{"username":"dave","password":"long-enough"}`, http.StatusCreated},
+		{http.MethodPatch, target + "/active", `{"active":true}`, http.StatusOK},
+		{http.MethodPatch, target + "/password", `{"password":"long-enough"}`, http.StatusOK},
+		{http.MethodPost, target + "/revoke-sessions", "", http.StatusOK},
+	}
+	refused := func(name, key string, session *http.Cookie) {
+		t.Run(name, func(t *testing.T) {
+			for _, r := range routes {
+				path := r.path
+				if session != nil {
+					// A user may change their own password; see the next test.
+					path = strings.Replace(path, uuidString(bob), uuidString(alice), 1)
+				}
+				if rec := call(t, router, r.method, path, r.body, key, session); rec.Code != http.StatusForbidden {
+					t.Errorf("%s %s = %d, want 403; body %s", r.method, path, rec.Code, rec.Body.String())
+				}
+			}
+			var n int
+			if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM users`).Scan(&n); err != nil {
+				t.Fatalf("count users: %v", err)
+			}
+			if n != 2 {
+				t.Errorf("users holds %d rows after refused requests, want 2", n)
+			}
+		})
+	}
+	refused("admin key", storeKeyFor(t, authStore, alice, "admin"), nil)
+	refused("non-admin session", "", userSession)
+
+	t.Run("admin session", func(t *testing.T) {
+		for _, r := range routes {
+			if rec := call(t, router, r.method, r.path, r.body, "", adminSession); rec.Code != r.want {
+				t.Errorf("%s %s = %d, want %d; body %s", r.method, r.path, rec.Code, r.want, rec.Body.String())
+			}
+		}
+	})
+}
+
+// TestIntegration_UserChangesOwnPassword verifies on the production router
+// that a non-admin changes their own password and nobody else's.
+func TestIntegration_UserChangesOwnPassword(t *testing.T) {
+	router, _, authStore := authTestRouter(t, nil)
+	hash, err := auth.HashPassword("old-password")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	bob, session := storeSession(t, authStore, "bob", false)
+	if err := authStore.UpdatePassword(context.Background(), bob.ID.Bytes, hash); err != nil {
+		t.Fatalf("UpdatePassword: %v", err)
+	}
+	path := "/api/v1/auth/users/" + uuidString(bob) + "/password"
+
+	if rec := call(t, router, http.MethodPatch, path, `{"current_password":"wrong-one","password":"new-password"}`, "", session); rec.Code != http.StatusForbidden {
+		t.Errorf("wrong current password = %d, want 403", rec.Code)
+	}
+	if rec := call(t, router, http.MethodPatch, path, `{"current_password":"old-password","password":"new-password"}`, "", session); rec.Code != http.StatusOK {
+		t.Fatalf("own password = %d, want 200; body %s", rec.Code, rec.Body.String())
+	}
+	u, err := authStore.GetUserByID(context.Background(), bob.ID.Bytes)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if err := auth.CheckPassword("new-password", u.PasswordHash); err != nil {
+		t.Errorf("new password does not match the stored hash: %v", err)
+	}
+}
+
+// uuidString formats a user's ID the way the routes take it.
+func uuidString(u model.User) string {
+	b := u.ID.Bytes
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
 // TestIntegration_ReadAndIngestKeysCannotChangeTheAccount verifies on the
 // production router that read and ingest keys are refused on the account
-// writes and keep their reads, while a session and an admin key still write.
+// writes, while a session and an admin key still write.
 func TestIntegration_ReadAndIngestKeysCannotChangeTheAccount(t *testing.T) {
 	router, _, authStore := authTestRouter(t, nil)
 	_, adminSession := storeSession(t, authStore, "alice", true)
@@ -129,11 +262,6 @@ func TestIntegration_ReadAndIngestKeysCannotChangeTheAccount(t *testing.T) {
 					t.Errorf("%s %s = %d, want 403; body %s", w.method, w.path, rec.Code, rec.Body.String())
 				}
 			}
-			for _, path := range []string{"/api/v1/auth/me", "/api/v1/auth/keys"} {
-				if rec := call(t, router, http.MethodGet, path, "", k.key, nil); rec.Code != http.StatusOK {
-					t.Errorf("GET %s = %d, want 200", path, rec.Code)
-				}
-			}
 		})
 	}
 
@@ -145,8 +273,8 @@ func TestIntegration_ReadAndIngestKeysCannotChangeTheAccount(t *testing.T) {
 	if strings.Contains(me.Body.String(), "changed") {
 		t.Errorf("refused writes changed the account: %s", me.Body.String())
 	}
-	if code := meStatus(t, router, sibling); code != http.StatusOK {
-		t.Errorf("sibling key after refused revoke: GET /auth/me = %d, want 200", code)
+	if !keyWorks(t, router, sibling) {
+		t.Error("sibling key is dead after a refused revoke")
 	}
 
 	t.Run("admin key writes", func(t *testing.T) {
@@ -177,8 +305,8 @@ func TestIntegration_ReadAndIngestKeysCannotChangeTheAccount(t *testing.T) {
 				t.Errorf("%s %s = %d, want 200; body %s", w.method, w.path, rec.Code, rec.Body.String())
 			}
 		}
-		if code := meStatus(t, router, sibling); code != http.StatusUnauthorized {
-			t.Errorf("sibling key after revoke by session: GET /auth/me = %d, want 401", code)
+		if keyWorks(t, router, sibling) {
+			t.Error("sibling key still works after revoke by session")
 		}
 		if rec := call(t, router, http.MethodGet, "/api/v1/auth/me", "", "", session); rec.Code != http.StatusUnauthorized {
 			t.Errorf("session after revoke-all: GET /auth/me = %d, want 401", rec.Code)
@@ -196,14 +324,7 @@ func TestIntegration_RevokingAnotherUsersKeyNeedsAdminGrant(t *testing.T) {
 	ingestKey, _ := newKey(t, router, adminSession, `["ingest"]`)
 	readKey, _ := newKey(t, router, adminSession, `["read"]`)
 	adminKey, _ := newKey(t, router, adminSession, `["admin"]`)
-	// The API refuses a key without scopes, so this one goes in through the store.
-	emptyKey, hash, prefix, err := auth.GenerateAPIKey()
-	if err != nil {
-		t.Fatalf("GenerateAPIKey: %v", err)
-	}
-	if _, err := authStore.CreateAPIKey(context.Background(), alice.ID.Bytes, "no-scopes", hash, prefix, []string{}, nil); err != nil {
-		t.Fatalf("CreateAPIKey: %v", err)
-	}
+	emptyKey := storeKeyFor(t, authStore, alice)
 	_, nonAdminAdminKey := storeKey(t, authStore, "carol", false, "admin")
 
 	tests := []struct {
@@ -227,12 +348,8 @@ func TestIntegration_RevokingAnotherUsersKeyNeedsAdminGrant(t *testing.T) {
 			if rec.Code != tt.want {
 				t.Fatalf("DELETE /auth/keys/{id} = %d, want %d; body %s", rec.Code, tt.want, rec.Body.String())
 			}
-			wantTarget := http.StatusOK
-			if tt.want == http.StatusOK {
-				wantTarget = http.StatusUnauthorized
-			}
-			if code := meStatus(t, router, target); code != wantTarget {
-				t.Errorf("target key afterwards: GET /auth/me = %d, want %d", code, wantTarget)
+			if got, want := keyWorks(t, router, target), tt.want != http.StatusOK; got != want {
+				t.Errorf("target key works afterwards = %v, want %v", got, want)
 			}
 		})
 	}

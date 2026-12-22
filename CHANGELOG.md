@@ -280,6 +280,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Security
 
+- An API key needs the `read` scope for `GET /api/v1/auth/me` and `GET /api/v1/auth/keys`, and user management is session-only. A local user who is not an admin can now change their own password; the route used to refuse them. **Upgrade:** automation that manages users with an admin key must use an admin session or `taillight useradd`
 - Device log pages reload their history when the live stream reports a gap (a `resync` or a long outage), as the feed pages already did. A live stream that drops soon after connecting now backs off instead of reconnecting every second; the backoff resets once a connection has stayed up for 30 seconds
 - A webhook's custom template that fails on an event's fields, and a permanent SMTP refusal at the end of a message, now fail only that notification and no longer count toward the channel's circuit breaker
 - An LDAP login that takes over a same-name local or OIDC account ends that account's sessions and API keys and clears its local password and OIDC link; an OIDC login no longer refreshes a row LDAP has taken over. Migration 000029 cleans rows taken over before this change that still have an OIDC link. **Upgrade:** a person moving from a local account to LDAP logs in again and creates new API keys. Rows with `auth_source = 'ldap'` and a non-empty `password_hash` were local accounts taken over earlier; review them by hand

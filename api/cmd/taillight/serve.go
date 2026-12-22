@@ -775,8 +775,8 @@ func setupRouter(
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.Timeout(30 * time.Second))
 				r.Use(auth.SessionOrAPIKey(authStore, authStore))
-				r.Get("/auth/me", authHandler.Me)
-				r.Get("/auth/keys", authHandler.ListKeys)
+				r.With(auth.RequireScope("read")).Get("/auth/me", authHandler.Me)
+				r.With(auth.RequireScope("read")).Get("/auth/keys", authHandler.ListKeys)
 
 				// Keys are minted from a session only, so no key can create
 				// another key that outlives it.
@@ -791,13 +791,18 @@ func setupRouter(
 					r.Post("/auth/sessions/revoke-all", authHandler.LogoutAll)
 				})
 
-				// User management — admin scope + handler-level checks (defense-in-depth).
+				// Session only, not admin: every local user changes their own
+				// password here, and the handler limits other users' to admins.
+				r.With(auth.RequireSession).Patch("/auth/users/{id}/password", authHandler.UpdateUserPassword)
+
+				// User management — an admin's session. No key reaches it, so none
+				// can create an account or a password that outlives the key.
 				r.Group(func(r chi.Router) {
 					r.Use(auth.RequireScope("admin"))
+					r.Use(auth.RequireSession)
 					r.Get("/auth/users", authHandler.ListUsers)
 					r.Post("/auth/users", authHandler.CreateUser)
 					r.Patch("/auth/users/{id}/active", authHandler.SetUserActive)
-					r.Patch("/auth/users/{id}/password", authHandler.UpdateUserPassword)
 					r.Post("/auth/users/{id}/revoke-sessions", authHandler.RevokeUserSessions)
 				})
 			})

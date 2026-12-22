@@ -134,7 +134,7 @@ The server uses `go-chi/chi/v5` as its router, configured in `setupRouter` (`cmd
 **Route groups by auth scope:**
 
 - **Unauthenticated** -- `GET /api/v1/config/features` (frontend feature flags), `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`
-- **Authenticated (session or key)** -- `GET /auth/me` and `GET /auth/keys` take any session or key. Minting a key (`POST /auth/keys`) takes a session only. Email/preference updates, key revocation and session revocation take a session or a key with the `admin` grant, so read and ingest keys get 403. Revoking another user's key also needs the `admin` grant. User management requires the `admin` scope.
+- **Authenticated (session or key)** -- `GET /auth/me` and `GET /auth/keys` take any session or a key with the `read` scope. Minting a key (`POST /auth/keys`) takes a session only. Email/preference updates, key revocation and session revocation take a session or a key with the `admin` grant, so read and ingest keys get 403. Revoking another user's key also needs the `admin` grant. User management takes an admin's session, never a key. Changing a password takes a session: a local user changes their own, an admin anyone's.
 - **Read** -- All GET endpoints: netlog/srvlog/applog list/detail/stream/export/meta/stats/device, hosts overview, juniper lookup, rsyslog + taillight metrics, notification config, summary schedules, analysis reports/schedules. Optionally behind auth via `auth_read_endpoints` config.
 - **Ingest** -- `POST /api/v1/applog/ingest`. Requires API key with `ingest` scope.
 - **Admin** -- Write operations: notification channel/rule CRUD, summary schedule CRUD + trigger, analysis report create/delete, analysis schedule CRUD + run-now, Juniper reference XLSX upload. Requires the `admin` grant.
@@ -263,7 +263,7 @@ Authentication is handled by `internal/auth/middleware.go`:
 
 - `SessionOrAPIKey` -- Tries session cookie first, then Bearer token. Stores authenticated user (and scopes, for API keys) in context.
 - `RequireScope(scope)` -- Checks the grant. API keys hold a scope if it is listed or they hold `admin`. Session auth holds every non-admin scope. The `admin` scope additionally requires the user's current admin flag for sessions and API keys alike: a session is *not* a blanket admin grant, and an admin-scope key grants admin only while its owner is an admin. When a login clears a user's admin flag, the user's admin-scope keys are revoked in the same transaction.
-- `RequireSession` -- Refuses any API key with 403. Guards key minting, so no key can create a key that outlives it.
+- `RequireSession` -- Refuses any API key with 403. Guards key minting, password changes and user management, so no key can create a credential that outlives it.
 - `RequireSessionOrAdminKey` -- Lets every session through and refuses an API key without the `admin` grant with 403. Guards the account writes (email, preferences, key revocation, revoke-all sessions).
 - `AllowAnonymous` -- Used when auth is disabled; stores a synthetic anonymous user.
 

@@ -11,13 +11,15 @@ info:
     route groups:
 
     - `none` — public, no authentication.
-    - `authenticated` — any valid session or API key (no specific scope).
     - `session` — a session only; every API key gets 403.
+    - `admin-session` — an admin's session only; every API key gets 403.
     - `session-or-admin` — any session, or an API key that holds the `admin`
       grant (see `admin`); other API keys get 403.
     - `read` — all GET/stream/export endpoints. Only enforced when
       `auth_read_endpoints` is enabled; sessions always hold this scope,
-      API keys need the `read` scope.
+      API keys need the `read` scope. `GET /auth/me` and `GET /auth/keys`
+      enforce it whether or not that setting is on. With authentication
+      disabled, `/auth/me` answers with the anonymous user.
     - `ingest` — the applog ingest endpoint (API key with `ingest` scope,
       or any session).
     - `admin` — write operations. Sessions require the user's admin flag;
@@ -217,7 +219,7 @@ paths:
   /auth/me:
     get:
       operationId: me
-      x-required-scope: authenticated
+      x-required-scope: read
       tags: [Auth]
       summary: Current user info
       responses:
@@ -229,6 +231,8 @@ paths:
                 $ref: "#/components/schemas/UserResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/AuthUnavailable"
 
@@ -297,7 +301,7 @@ paths:
   /auth/keys:
     get:
       operationId: listKeys
-      x-required-scope: authenticated
+      x-required-scope: read
       tags: [Auth]
       summary: List API keys (all users, with owner)
       responses:
@@ -312,6 +316,8 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/APIKeyInfo"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     post:
       operationId: createKey
       x-required-scope: session
@@ -370,7 +376,7 @@ paths:
   /auth/users:
     get:
       operationId: listUsers
-      x-required-scope: admin
+      x-required-scope: admin-session
       tags: [Auth]
       summary: List users (admin)
       responses:
@@ -389,7 +395,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
     post:
       operationId: createUser
-      x-required-scope: admin
+      x-required-scope: admin-session
       tags: [Auth]
       summary: Create user (admin)
       requestBody:
@@ -432,7 +438,7 @@ paths:
   /auth/users/{id}/active:
     patch:
       operationId: setUserActive
-      x-required-scope: admin
+      x-required-scope: admin-session
       tags: [Auth]
       summary: Activate / deactivate user (admin)
       parameters:
@@ -460,14 +466,15 @@ paths:
   /auth/users/{id}/password:
     patch:
       operationId: updateUserPassword
-      x-required-scope: admin
+      x-required-scope: session
       tags: [Auth]
-      summary: Update user password (admin)
+      summary: Change own password, or another user's (admin)
       description: |
-        The route group requires admin scope. Changing your own password
-        requires `current_password` in the request body; resetting another
-        user's password does not. Returns 403 for LDAP-managed users
-        (password changes must go through the LDAP directory).
+        Every local user can change their own password, with
+        `current_password` in the request body. Resetting another user's
+        password needs an admin's session and no current password. Returns
+        403 for LDAP and OIDC users, whose identity provider holds the
+        password.
       parameters:
         - $ref: "#/components/parameters/UUID"
       requestBody:
@@ -520,7 +527,7 @@ paths:
   /auth/users/{id}/revoke-sessions:
     post:
       operationId: revokeUserSessions
-      x-required-scope: admin
+      x-required-scope: admin-session
       tags: [Auth]
       summary: Revoke all sessions for a user (admin)
       parameters:
