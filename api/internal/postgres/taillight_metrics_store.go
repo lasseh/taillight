@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,7 +30,7 @@ var allowedMetricsFields = map[string]struct{}{
 	"listener_reconnects":     {},
 }
 
-// counterMetricsFields are cumulative counters — time series uses MAX()-MIN() per bucket.
+// counterMetricsFields are cumulative counters, summed with counterDelta.
 var counterMetricsFields = map[string]struct{}{
 	"events_broadcast":        {},
 	"events_dropped":          {},
@@ -40,6 +41,20 @@ var counterMetricsFields = map[string]struct{}{
 	"applog_ingest_total":     {},
 	"applog_ingest_errors":    {},
 	"listener_reconnects":     {},
+}
+
+// counterDelta is what a cumulative counter grew by since the snapshot before.
+// A lower value means the process restarted and counted from zero.
+func counterDelta(field string) string {
+	return fmt.Sprintf("CASE WHEN %[1]s < lag(%[1]s) OVER w THEN %[1]s ELSE %[1]s - lag(%[1]s) OVER w END AS %[1]s", field)
+}
+
+// metricsFrom reads the snapshots since the parameter, plus the one before it,
+// which the first delta needs.
+func metricsFrom(param string) string {
+	return fmt.Sprintf(`FROM taillight_metrics
+	WHERE collected_at >= COALESCE((SELECT max(collected_at) FROM taillight_metrics WHERE collected_at < %[1]s), %[1]s)
+	WINDOW w AS (ORDER BY collected_at)`, param)
 }
 
 // InsertMetricsSnapshot writes a single metrics snapshot to the hypertable.
@@ -69,9 +84,14 @@ func (s *Store) InsertMetricsSnapshot(ctx context.Context, snap model.MetricsSna
 }
 
 // GetMetricsSummary returns aggregated KPIs for the given time range.
-// Gauges use the latest snapshot; counters use MAX()-MIN() for deltas.
+// Gauges use the latest snapshot; counters add up their deltas.
 func (s *Store) GetMetricsSummary(ctx context.Context, rangeDur time.Duration) (model.MetricsSummary, error) {
 	since := time.Now().UTC().Add(-rangeDur)
+
+	deltas := make([]string, 0, len(counterMetricsFields))
+	for field := range counterMetricsFields {
+		deltas = append(deltas, counterDelta(field))
+	}
 
 	query := `SELECT
 		-- Latest gauge values (from most recent snapshot).
@@ -81,17 +101,17 @@ func (s *Store) GetMetricsSummary(ctx context.Context, rangeDur time.Duration) (
 		(SELECT db_pool_active FROM taillight_metrics WHERE collected_at >= $1 ORDER BY collected_at DESC LIMIT 1),
 		(SELECT db_pool_idle FROM taillight_metrics WHERE collected_at >= $1 ORDER BY collected_at DESC LIMIT 1),
 		(SELECT db_pool_total FROM taillight_metrics WHERE collected_at >= $1 ORDER BY collected_at DESC LIMIT 1),
-		-- Counter deltas (max - min over range).
-		COALESCE(MAX(events_broadcast) - MIN(events_broadcast), 0),
-		COALESCE(MAX(events_dropped) - MIN(events_dropped), 0),
-		COALESCE(MAX(netlog_events_broadcast) - MIN(netlog_events_broadcast), 0),
-		COALESCE(MAX(netlog_events_dropped) - MIN(netlog_events_dropped), 0),
-		COALESCE(MAX(applog_events_broadcast) - MIN(applog_events_broadcast), 0),
-		COALESCE(MAX(applog_events_dropped) - MIN(applog_events_dropped), 0),
-		COALESCE(MAX(applog_ingest_total) - MIN(applog_ingest_total), 0),
-		COALESCE(MAX(applog_ingest_errors) - MIN(applog_ingest_errors), 0),
-		COALESCE(MAX(listener_reconnects) - MIN(listener_reconnects), 0)
-	FROM taillight_metrics
+		-- Counter growth over the range.
+		COALESCE(SUM(events_broadcast), 0)::bigint,
+		COALESCE(SUM(events_dropped), 0)::bigint,
+		COALESCE(SUM(netlog_events_broadcast), 0)::bigint,
+		COALESCE(SUM(netlog_events_dropped), 0)::bigint,
+		COALESCE(SUM(applog_events_broadcast), 0)::bigint,
+		COALESCE(SUM(applog_events_dropped), 0)::bigint,
+		COALESCE(SUM(applog_ingest_total), 0)::bigint,
+		COALESCE(SUM(applog_ingest_errors), 0)::bigint,
+		COALESCE(SUM(listener_reconnects), 0)::bigint
+	FROM (SELECT collected_at, ` + strings.Join(deltas, ", ") + ` ` + metricsFrom("$1") + `) d
 	WHERE collected_at >= $1`
 
 	var summary model.MetricsSummary
@@ -131,7 +151,7 @@ func (s *Store) GetMetricsSummary(ctx context.Context, rangeDur time.Duration) (
 }
 
 // GetMetricsTimeSeries returns time-bucketed values for a single metric field.
-// Gauge fields return the AVG per bucket; counter fields return MAX()-MIN() per bucket.
+// Gauge fields return the average per bucket, counter fields their growth.
 func (s *Store) GetMetricsTimeSeries(ctx context.Context, field string, interval model.VolumeInterval, rangeDur time.Duration) ([]model.MetricsTimeSeries, error) {
 	if _, ok := allowedMetricsFields[field]; !ok {
 		return nil, fmt.Errorf("disallowed metrics field: %s", field)
@@ -142,22 +162,18 @@ func (s *Store) GetMetricsTimeSeries(ctx context.Context, field string, interval
 
 	since := time.Now().UTC().Add(-rangeDur)
 
-	// Counter fields: delta per bucket (max - min).
-	// Gauge fields: average per bucket.
-	var agg string
+	agg, from := "AVG", "taillight_metrics"
 	if _, isCounter := counterMetricsFields[field]; isCounter {
-		agg = fmt.Sprintf("MAX(%s) - MIN(%s)", field, field)
-	} else {
-		agg = fmt.Sprintf("AVG(%s)", field)
+		agg, from = "SUM", "(SELECT collected_at, "+counterDelta(field)+" "+metricsFrom("$2")+") d"
 	}
 
 	query := fmt.Sprintf(
 		`SELECT time_bucket($1::interval, collected_at) AS bucket,
-		        %s AS val
-		 FROM taillight_metrics
+		        COALESCE(%s(%s), 0)::float8 AS val
+		 FROM %s
 		 WHERE collected_at >= $2
 		 GROUP BY bucket
-		 ORDER BY bucket ASC`, agg)
+		 ORDER BY bucket ASC`, agg, field, from)
 
 	rows, err := s.pool.Query(ctx, query, interval.String(), since)
 	if err != nil {
