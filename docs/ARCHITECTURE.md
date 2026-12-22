@@ -390,7 +390,8 @@ CREATE TABLE applog_events (
 | `idx_applog_service_received` | `(service, received_at DESC)` | Service filter |
 | `idx_applog_level_received` | `(level, received_at DESC)` | Level filter |
 | `idx_applog_host_received` | `(host, received_at DESC)` | Host filter |
-| `idx_applog_search` | `search_vector (GIN)` | Full-text search |
+
+`search_vector` is unused since search moved to substring matching (migration 000031).
 
 **Triggers:** `trg_applog_meta_cache` (service/component/host upsert) and `trg_applog_msg_pattern`. The continuous aggregate `applog_summary_hourly` buckets counts by hour × service × level.
 

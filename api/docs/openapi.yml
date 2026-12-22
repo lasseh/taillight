@@ -2767,8 +2767,9 @@ components:
         type: string
         maxLength: 500
       description: |
-        Case-insensitive substring search on message text. On the list
-        routes a search needs `from` to bound its time window, and the
+        Case-insensitive substring search on message text, and for applog
+        also on the attrs. On the list routes a search needs `from` to bound
+        its time window, and the
         window from `from` to `to` (or now) must be 31 days or less;
         otherwise the request is a 400. On a stream with no `from`, the
         connect-time backfill covers the last 24 hours (or the 24 hours

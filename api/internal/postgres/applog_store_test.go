@@ -61,10 +61,10 @@ func TestApplyAppLogFilter(t *testing.T) {
 			wantArgs: 2, // ERROR, FATAL
 		},
 		{
-			name:     "search uses FTS",
+			name:     "search covers msg and attrs",
 			filter:   model.AppLogFilter{Search: "connection refused"},
-			wantSQL:  []string{"search_vector @@ plainto_tsquery"},
-			wantArgs: 1,
+			wantSQL:  []string{"(msg ILIKE", "OR attrs::text ILIKE"},
+			wantArgs: 2,
 		},
 		{
 			name:     "from time",

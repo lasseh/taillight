@@ -565,21 +565,21 @@ func escapeLike(s string) string {
 
 This prevents filter parameters from smuggling LIKE metacharacters into pattern matches.
 
-### Full-text search
+### Search
 
-Syslog search uses case-insensitive `ILIKE` with `%` wrapping (served by the trigram GIN index):
+Every feed searches for a case-insensitive substring, and the live stream (`Matches` in `model/`) and the browser (`live-filters.ts`) use the same rule. Syslog search uses `ILIKE` with `%` wrapping (served by the trigram GIN index):
 
 ```go
 qb = qb.Where("message ILIKE ?", "%"+escaped+"%")
 ```
 
-Applog search uses PostgreSQL's `tsvector`/`tsquery` for indexed full-text search:
+Applog search covers the message and the attrs as text, without an index:
 
 ```go
-qb = qb.Where("search_vector @@ plainto_tsquery('simple', ?)", f.Search)
+qb = qb.Where("(msg ILIKE ? OR attrs::text ILIKE ?)", pattern, pattern)
 ```
 
-The `search_vector` column is a stored generated column. The `'simple'` dictionary avoids stemming, which is appropriate for log messages.
+A search is limited to 31 days. The worst case, a term that is not there, took 1.3 s over one million rows spread across 31 days (measured December 2026).
 
 ### Batch insert
 

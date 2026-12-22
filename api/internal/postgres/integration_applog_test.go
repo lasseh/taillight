@@ -3,6 +3,9 @@ package postgres
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -327,6 +330,39 @@ func TestIntegration_AppLogReportServicesScope(t *testing.T) {
 		e, ok := byName[svc]
 		if !ok || e.LastSeen == nil {
 			t.Errorf("service %q missing or without last_seen: %+v", svc, entries)
+		}
+	}
+}
+
+// TestIntegration_AppLogSearchMatchesTheStream runs each term through the
+// history query and the live stream's filter, which must agree.
+func TestIntegration_AppLogSearchMatchesTheStream(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "applog_events")
+	store := NewStore(pool)
+	ctx := context.Background()
+	insertAppLogEvent(t, pool, time.Now().Add(-time.Minute), "billing", "http", "app1", "ERROR", "Connection timeout after 100%", `{"request_id":"Abc-123","path":"/a_b"}`)
+	stored, _, err := store.ListAppLogs(ctx, model.AppLogFilter{}, nil, 10)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("stored = %d events, %v; want 1", len(stored), err)
+	}
+
+	for term, want := range map[string]bool{
+		"timeo": true, "CONNECTION TIME": true, "timeout connection": false,
+		"abc-1": true, `"request_id": "abc`: true, "100%": true, "a_b": true,
+		"10_%": false, "a%b": false, "billing": false,
+	} {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/?search="+url.QueryEscape(term), nil)
+		f, err := model.ParseAppLogFilter(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, _, err := store.ListAppLogs(ctx, f, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if history, live := len(events) == 1, f.Matches(stored[0]); history != want || live != want {
+			t.Errorf("search %q: history %v, live %v, want %v", term, history, live, want)
 		}
 	}
 }

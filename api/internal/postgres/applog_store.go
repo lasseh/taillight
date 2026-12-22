@@ -400,7 +400,9 @@ func applyAppLogFilter(qb sq.SelectBuilder, f model.AppLogFilter) sq.SelectBuild
 		}
 	}
 	if f.Search != "" {
-		qb = qb.Where("search_vector @@ plainto_tsquery('simple', ?)", f.Search)
+		// The same meaning as AppLogFilter.Matches and the browser's filter.
+		pattern := "%" + escapeLike(f.Search) + "%"
+		qb = qb.Where("(msg ILIKE ? OR attrs::text ILIKE ?)", pattern, pattern)
 	}
 	if f.From != nil {
 		qb = qb.Where(sq.GtOrEq{"received_at": *f.From})
