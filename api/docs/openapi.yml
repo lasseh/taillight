@@ -667,7 +667,9 @@ paths:
       tags: [Srvlog]
       summary: Export srvlog events as CSV
       description: |
-        Streams up to 100 000 matching events as CSV. `from` and `to` are
+        Streams up to 100 000 matching events as CSV, newest first. If more
+        match, a last row starting with `INCOMPLETE` says so. If the export
+        fails midway the connection is broken. `from` and `to` are
         required and must span at most 30 days. Events matching an active
         mute rule are always included; there is no `hide_muted` here.
       parameters:
@@ -1093,7 +1095,9 @@ paths:
       tags: [Netlog]
       summary: Export netlog events as CSV
       description: |
-        Streams up to 100 000 matching events as CSV. `from` and `to` are
+        Streams up to 100 000 matching events as CSV, newest first. If more
+        match, a last row starting with `INCOMPLETE` says so. If the export
+        fails midway the connection is broken. `from` and `to` are
         required and must span at most 30 days. Events matching an active
         mute rule are always included; there is no `hide_muted` here.
       parameters:
@@ -1566,7 +1570,9 @@ paths:
       tags: [AppLog]
       summary: Export application log events as CSV
       description: |
-        Streams up to 100 000 matching events as CSV. `from` and `to` are
+        Streams up to 100 000 matching events as CSV, newest first. If more
+        match, a last row starting with `INCOMPLETE` says so. If the export
+        fails midway the connection is broken. `from` and `to` are
         required and must span at most 30 days.
       parameters:
         - $ref: "#/components/parameters/AppLogService"

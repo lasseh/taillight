@@ -212,6 +212,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- CSV export: a file cut at 100,000 rows ends with a row that says so, and a database error fails the download. Both used to give a normal-looking but incomplete file
 - Taillight's own metric charts count all growth between snapshots. The 1 h charts showed half the real rate, and a restart showed up as millions of events
 - Alerts for app logs name both the service and the host in Slack, email and ntfy. Slack and email left out the service, ntfy digests the host
 - Live feeds: scrolling up after returning to live no longer repeats the newest rows, rows trimmed from a busy feed can be scrolled back to, rows that arrive while a page loads are kept, and a feed that was off screen during a connection gap reloads when it is opened
