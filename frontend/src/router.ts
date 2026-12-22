@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { features } from '@/lib/features'
+import { reloadOnLoadError } from '@/lib/reload-on-load-error'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -157,5 +158,7 @@ router.beforeEach(async (to) => {
     return { name: 'home' }
   }
 })
+
+reloadOnLoadError(router)
 
 export default router

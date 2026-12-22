@@ -84,6 +84,10 @@ const AUTH_BOOTSTRAP_PATHS = ['/api/v1/auth/login', '/api/v1/auth/me']
 async function handleUnauthorized(res: Response) {
   const pathname = new URL(res.url).pathname
   if (AUTH_BOOTSTRAP_PATHS.some((p) => pathname.endsWith(p))) return
+  await goToLogin()
+}
+
+async function goToLogin() {
   const [{ useAuthStore }, { default: router }] = await Promise.all([
     import('@/stores/auth'),
     import('@/router'),
@@ -94,6 +98,19 @@ async function handleUnauthorized(res: Response) {
   if (!auth.user) return
   auth.user = null
   router.push({ name: 'login', query: { redirect: router.currentRoute.value.fullPath } })
+}
+
+/**
+ * Send the user to the login page if their session has ended. EventSource does
+ * not say why it was refused, so a stream asks here. Anything but a 401, such
+ * as a 502 while the API restarts, is left to the stream's own retries.
+ */
+export async function checkSession() {
+  const res = await fetch(`${config.apiUrl}/api/v1/auth/me`, {
+    signal: AbortSignal.timeout(15000),
+    credentials: 'include',
+  })
+  if (res.status === 401) await goToLogin()
 }
 
 async function handleResponse<T>(res: Response): Promise<T> {

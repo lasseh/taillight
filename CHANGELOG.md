@@ -20,6 +20,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Added
 
+- Feeds: filters set by a link, such as one severity from a dashboard card, show as a chip in the filter bar and can be removed there
 - Go shipper library: `Config.BlockWhenFull` makes a log call wait for room in the buffer instead of dropping the entry
 #### Login mark
 - The login page shows Taillight's mark, `//T//`, over the sign-in card as square cells in the `[Taillight]` heading's gradient (emergency to alert, read from the theme), with cars of light driving between the slashes' ends and the T. It shows in the "Cannot connect to server" state too, shrinks to the column on a phone, and stands still under `prefers-reduced-motion: reduce`
@@ -213,6 +214,9 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Analysis pages: a failed first load no longer stays on screen after later ones succeed, and a deleted report is not requested again every 3 seconds
+- Feeds: Escape and focus mode act only on the feed on screen, where they used to throw away the scrolled-back history of the others, and Escape in a dropdown or search field no longer jumps to live
+- Browser tabs left open: when the login has run out, a live feed goes to the login page instead of saying "Cannot connect to server" forever. After an upgrade, opening a page the tab had not loaded yet reloads it instead of doing nothing. The login page keeps retrying while the server is away
 - Notification forms: saving a rule or ntfy channel keeps `group_by` and `priority`, which only the API can set. An analysis schedule can be saved again after one of its channels was deleted (migration 000032 clears the ones already stuck). The notification log can be filtered on suppressed entries and says when it shows only the newest 500
 - Device pages: the first page of history is no longer counted twice in the totals, new errors show up in the critical list at once, and events that arrive while history loads are kept
 - Volume page: every tab refreshes while it is open, and a slow reply for another range is no longer drawn. The rsyslog queue chart no longer grows with the bucket size, the rsyslog tab says "no data since" when statistics stop instead of "all ok", and the taillight tab includes netlog in its event rate, chart and drop warnings

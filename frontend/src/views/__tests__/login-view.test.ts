@@ -51,6 +51,30 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('LoginView retries', () => {
+  it('keeps trying while the server is away, but not once it answers', async () => {
+    vi.useFakeTimers()
+    stubBrowser(true)
+    await mountLogin('Network error')
+    const auth = useAuthStore()
+    const init = vi.spyOn(auth, 'init').mockResolvedValue()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ oidc: true })))
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    init.mockClear()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(init).toHaveBeenCalledTimes(6)
+
+    auth.apiError = null // it answers: login needed
+    await vi.advanceTimersByTimeAsync(10_000)
+    init.mockClear()
+    expect(wrapper!.text()).toContain('SSO') // learned only now that there is SSO
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(init).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+})
+
 describe('LoginView mark', () => {
   it('draws the mark over the card and keeps the [Taillight] heading', async () => {
     stubBrowser(false)
