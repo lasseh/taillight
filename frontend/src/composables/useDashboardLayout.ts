@@ -2,6 +2,10 @@ import { ref, computed } from 'vue'
 
 const STORAGE_KEY = 'taillight-dashboard-hidden'
 
+const WIDGETS = ['syslog', 'applog'].flatMap((feed) =>
+  ['summary', 'distribution', 'recent', 'heatmap'].map((widget) => `${feed}-${widget}`),
+)
+
 function loadHidden(): Set<string> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -42,7 +46,7 @@ export function useDashboardLayout() {
     saveHidden(hiddenWidgets.value)
   }
 
-  const allHidden = computed(() => hiddenWidgets.value.size >= 12)
+  const allHidden = computed(() => WIDGETS.every((id) => hiddenWidgets.value.has(id)))
 
   return {
     editing,

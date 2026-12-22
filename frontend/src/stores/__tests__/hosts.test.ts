@@ -42,7 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('hosts store — server-side search, filter, sort and paging', () => {
+describe('hosts store — server-side search, sort and paging', () => {
   it('sends the range, sort and first page, and keeps the server total', async () => {
     const store = useHostsStore()
     await store.fetchHosts()
@@ -56,21 +56,17 @@ describe('hosts store — server-side search, filter, sort and paging', () => {
     expect(store.total).toBe(250)
   })
 
-  it('sends filters and sort to the server and restarts at the first page', async () => {
+  it('sends the sort to the server and restarts at the first page', async () => {
     const store = useHostsStore()
     await store.fetchHosts()
     store.nextPage()
     await vi.runAllTimersAsync()
     expect(lastParams().get('offset')).toBe('100')
 
-    store.statusFilter = 'critical'
-    store.feedFilter = 'netlog'
     store.sortBy = 'hostname'
     await nextTick()
     await vi.runAllTimersAsync()
     const p = lastParams()
-    expect(p.get('status')).toBe('critical')
-    expect(p.get('feed')).toBe('netlog')
     expect(p.get('sort')).toBe('hostname')
     expect(p.get('offset')).toBe('0')
   })

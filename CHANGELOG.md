@@ -214,6 +214,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- The status badge on a feed shows the state of that feed's stream, not of any stream. The dashboard offers to reset its layout when every widget is hidden, which it never did
 - Notification, mute and analysis schedule forms no longer close when a text selection ends outside them, and a tall channel form can be scrolled
 - rsyslog: the file with critical netlog messages is rotated at 10 MB. It grew without limit
 - Docker Compose passes the secrets set in `.env` on to the API. The example config no longer ships the API's own logs, which were refused without an API key
