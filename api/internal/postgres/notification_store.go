@@ -112,21 +112,23 @@ func (s *Store) UpdateNotificationChannel(ctx context.Context, id int64, ch noti
 	return updated, nil
 }
 
-// DeleteNotificationChannel deletes a notification channel by ID.
+// DeleteNotificationChannel deletes a notification channel by ID and takes it
+// off the analysis schedules, whose id list has no foreign key.
 func (s *Store) DeleteNotificationChannel(ctx context.Context, id int64) error {
-	query, args, err := psq.
-		Delete("notification_channels").
-		Where(sq.Eq{"id": id}).
-		ToSql()
-	if err != nil {
-		return fmt.Errorf("build query: %w", err)
-	}
-
-	tag, err := s.pool.Exec(ctx, query, args...)
+	var deleted int
+	err := s.pool.QueryRow(ctx,
+		`WITH gone AS (
+		     DELETE FROM notification_channels WHERE id = $1 RETURNING id
+		 ), unlinked AS (
+		     UPDATE analysis_schedules
+		     SET notify_channel_ids = array_remove(notify_channel_ids, $1)
+		     WHERE $1 = ANY(notify_channel_ids)
+		 )
+		 SELECT count(*) FROM gone`, id).Scan(&deleted)
 	if err != nil {
 		return fmt.Errorf("delete notification channel %d: %w", id, err)
 	}
-	if tag.RowsAffected() == 0 {
+	if deleted == 0 {
 		return pgx.ErrNoRows
 	}
 	return nil

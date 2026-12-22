@@ -146,6 +146,10 @@ function buildConfig(): Record<string, unknown> {
     if (formNtfyToken.value.trim()) {
       cfg.token = formNtfyToken.value
     }
+    // The form has no field for this one, and an update replaces the config.
+    if (editing.value?.type === 'ntfy' && editing.value.config.priority) {
+      cfg.priority = editing.value.config.priority
+    }
     return cfg
   }
   const cfg: Record<string, unknown> = { url: formWebhookURL.value }
@@ -204,9 +208,10 @@ async function saveChannel() {
       config: buildConfig(),
     }
 
-    if (editing.value) {
-      const res = await api.updateChannel(editing.value.id, body)
-      const idx = channels.value.findIndex((c) => c.id === editing.value!.id)
+    const id = editing.value?.id // closing the form while this saves clears it
+    if (id !== undefined) {
+      const res = await api.updateChannel(id, body)
+      const idx = channels.value.findIndex((c) => c.id === id)
       if (idx >= 0) channels.value[idx] = res.data
     } else {
       const res = await api.createChannel(body)

@@ -190,9 +190,10 @@ async function saveSchedule() {
   saving.value = true
   try {
     const body = buildPayload()
-    if (editing.value) {
-      const res = await api.updateAnalysisSchedule(editing.value.id, body)
-      const idx = schedules.value.findIndex((s) => s.id === editing.value!.id)
+    const id = editing.value?.id // closing the form while this saves clears it
+    if (id !== undefined) {
+      const res = await api.updateAnalysisSchedule(id, body)
+      const idx = schedules.value.findIndex((s) => s.id === id)
       if (idx >= 0) schedules.value[idx] = res.data
     } else {
       const res = await api.createAnalysisSchedule(body)

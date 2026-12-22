@@ -179,6 +179,11 @@ function buildRule(): Partial<NotificationRule> {
     coalesce_ms: Math.max(0, formCoalesceMS.value),
   }
 
+  // The form has no field for this one, and an update replaces the whole rule.
+  if (editing.value?.group_by && editing.value.event_kind === formEventKind.value) {
+    rule.group_by = editing.value.group_by
+  }
+
   if (formSearch.value) rule.search = formSearch.value
 
   if (formEventKind.value === 'srvlog' || formEventKind.value === 'netlog') {
@@ -213,9 +218,10 @@ async function saveRule() {
   saving.value = true
   try {
     const body = buildRule()
-    if (editing.value) {
-      const res = await api.updateRule(editing.value.id, body)
-      const idx = rules.value.findIndex((r) => r.id === editing.value!.id)
+    const id = editing.value?.id // closing the form while this saves clears it
+    if (id !== undefined) {
+      const res = await api.updateRule(id, body)
+      const idx = rules.value.findIndex((r) => r.id === id)
       if (idx >= 0) rules.value[idx] = res.data
     } else {
       const res = await api.createRule(body)

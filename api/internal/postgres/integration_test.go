@@ -24,6 +24,7 @@ import (
 	"github.com/lasseh/taillight/internal/ingestbridge"
 	"github.com/lasseh/taillight/internal/model"
 	"github.com/lasseh/taillight/internal/mute"
+	"github.com/lasseh/taillight/internal/notification"
 )
 
 // These tests exercise real query execution, row scanning, keyset pagination,
@@ -929,6 +930,31 @@ func TestIntegration_AnalysisScheduleNotifyChannels(t *testing.T) {
 	}
 	if len(got.NotifyChannelIDs) != 2 || got.NotifyChannelIDs[0] != 7 || got.NotifyChannelIDs[1] != 42 {
 		t.Fatalf("get returned NotifyChannelIDs = %v, want [7 42]", got.NotifyChannelIDs)
+	}
+
+	// Deleting a channel takes it off the schedule, which could otherwise
+	// not be saved again.
+	ch, err := store.CreateNotificationChannel(ctx, notification.Channel{
+		Name: "gone-soon", Type: "webhook", Config: json.RawMessage(`{"url":"https://example.com"}`),
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	got.NotifyChannelIDs = []int64{7, ch.ID}
+	if _, err := store.UpdateAnalysisSchedule(ctx, created.ID, got); err != nil {
+		t.Fatalf("update schedule: %v", err)
+	}
+	if err := store.DeleteNotificationChannel(ctx, ch.ID); err != nil {
+		t.Fatalf("delete channel: %v", err)
+	}
+	if got, err = store.GetAnalysisSchedule(ctx, created.ID); err != nil {
+		t.Fatalf("get schedule: %v", err)
+	}
+	if !slices.Equal(got.NotifyChannelIDs, []int64{7}) {
+		t.Fatalf("after deleting channel %d NotifyChannelIDs = %v, want [7]", ch.ID, got.NotifyChannelIDs)
+	}
+	if err := store.DeleteNotificationChannel(ctx, ch.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("deleting a missing channel = %v, want pgx.ErrNoRows", err)
 	}
 
 	// Clearing the list must persist as an empty slice, never NULL.
