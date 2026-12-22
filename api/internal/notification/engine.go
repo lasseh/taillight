@@ -456,27 +456,21 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 			e.recordLog(ctx, rule, ch, payload, "sent", nil, result, attempt)
 			return
 
-		case attemptSuppressed:
-			// Rate limit or circuit breaker — don't retry, and metrics are
-			// already incremented inside attemptSend.
-			metrics.NotifSendAttemptsTotal.WithLabelValues("suppressed").Inc()
-			reason := result.Error
-			var reasonStr *string
-			if reason != nil {
-				s := reason.Error()
-				reasonStr = &s
+		case attemptFailed, attemptSuppressed:
+			// Log this attempt, then either retry or give up. An open breaker
+			// uses up a retry step like a failure does: the schedule outlasts
+			// the time the breaker stays open, so an alert that waits is
+			// delivered once the channel is back.
+			logStatus := "failed"
+			if status == attemptSuppressed {
+				logStatus = "suppressed"
 			}
-			e.recordLog(ctx, rule, ch, payload, "suppressed", reasonStr, result, attempt)
-			return
-
-		case attemptFailed:
-			// Log this attempt's failure, then either retry or give up.
 			reasonStr := ""
 			if result.Error != nil {
 				reasonStr = result.Error.Error()
 			}
 			r := reasonStr
-			e.recordLog(ctx, rule, ch, payload, "failed", &r, result, attempt)
+			e.recordLog(ctx, rule, ch, payload, logStatus, &r, result, attempt)
 
 			// The destination refused this payload; resending it would get
 			// the same answer.
@@ -491,7 +485,12 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 			}
 
 			if attempt >= maxAttempts {
-				metrics.NotifSendAttemptsTotal.WithLabelValues("retry_exhausted").Inc()
+				outcome := "retry_exhausted"
+				if status == attemptSuppressed {
+					outcome = "suppressed"
+					metrics.NotifSuppressedTotal.WithLabelValues("circuit_breaker").Inc()
+				}
+				metrics.NotifSendAttemptsTotal.WithLabelValues(outcome).Inc()
 				e.logger.Warn("notification send exhausted retries",
 					"channel_id", ch.ID,
 					"rule_id", rule.ID,
@@ -549,7 +548,6 @@ func (e *Engine) attemptSend(ctx context.Context, rule Rule, ch Channel, payload
 
 	if cbErr != nil {
 		if cb.State() == gobreaker.StateOpen {
-			metrics.NotifSuppressedTotal.WithLabelValues("circuit_breaker").Inc()
 			metrics.NotifSentTotal.WithLabelValues(string(ch.Type), "failed").Inc()
 			e.logger.Warn("circuit breaker open",
 				"channel_id", ch.ID, "rule_id", rule.ID)

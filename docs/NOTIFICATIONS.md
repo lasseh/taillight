@@ -227,8 +227,8 @@ Channel reads and create/update responses show secret config values as `********
 ### Per-channel protections (automatic)
 
 - **Rate limit** — token bucket per channel (Slack 1/s burst 3, Webhook and Email 5/s burst 10, ntfy similar). Stops one noisy rule from saturating a channel. Rate-limited alerts are logged with `status=suppressed reason=rate_limit`.
-- **Circuit breaker** — after 5 consecutive failures the channel is short-circuited for 60s. Half-opens for a couple of probes, then either closes on success or stays open.
-- **Bounded delivery retry** — on failure the worker retries on a `5s → 30s → 2m → 10m` schedule before giving up. Covers brief Slack / webhook hiccups. Retries are in-memory and lost on restart.
+- **Circuit breaker** — after 5 consecutive failures the channel is short-circuited for 60s. Half-opens for a couple of probes, then either closes on success or stays open. An alert that meets an open breaker is logged as `suppressed` for that attempt and waits for its next retry.
+- **Bounded delivery retry** — on failure, or while the breaker is open, the worker retries on a `5s → 30s → 2m → 10m` schedule before giving up. Covers Slack / webhook outages of up to about 12 minutes. Retries are in-memory and lost on restart.
 - **Refused content** — when Slack, a webhook or ntfy answers 400, 413 or 422, an SMTP server answers the end of a message with a 5xx code, or a webhook's custom template fails on the event's fields, that one notification is refused. It is logged as `failed` once, is not retried, and does not count toward the circuit breaker. 401, 403, 404, 408, 429 and 5xx HTTP answers, SMTP connection, auth and recipient errors, 4xx SMTP answers and a template that does not parse still count as channel failures.
 
 ### Testing a channel
@@ -363,7 +363,7 @@ If you run Prometheus / Grafana against Taillight, these are the counters that m
 - `taillight_notif_rules_matched_total` — how many of those checks matched.
 - `taillight_notif_sent_total{channel_type,status}` — success / failure per backend.
 - `taillight_notif_send_attempts_total{outcome}` — distinguishes first-try success from retry-success and retry-exhausted.
-- `taillight_notif_suppressed_total{reason}` — dropped by rate limit, circuit breaker, or a full in-memory dispatch queue.
+- `taillight_notif_suppressed_total{reason}` — dropped by rate limit, a circuit breaker still open at the last retry, or a full in-memory dispatch queue.
 - `taillight_notif_fingerprints_dropped_total` — hit the 10 000-fingerprints-per-rule cap. Almost always means a too-wide `group_by` (e.g. grouping by a unique ID). Narrow the grouping.
 
 The **Notifications → Log** UI shows the same data per-send, with the rendered payload — useful when an alert "didn't arrive" and you need to confirm whether it was suppressed, sent, or failed.

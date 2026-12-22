@@ -210,6 +210,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- A short channel outage no longer drops alerts. When several alerts failed at once, the channel's circuit breaker opened and every alert waiting for a retry, or arriving in the next minute, was given up although the retry schedule had minutes left. They now wait for their next retry
 - "Last 1h", "Last 24h" and the other ranges on Home, the hosts page and the summary digests cover the whole range. They used to start at the first full hour, so at 18:14 "last 1h" showed 14 minutes of events against a full previous hour, and a host whose events were older than that was missing from the 1h host list
 - After the database connection drops, the live feed and the notification rules also get rows that committed late with a lower ID than one already sent, and every missed row instead of the first 10,000. No row is sent twice
 - A browser that falls 512 events behind on a live stream is disconnected and resyncs, instead of silently missing lines. The per-event "dropped" warning is gone: an eviction logs one line, so a slow applog client no longer feeds the log it is reading when the API ships its own logs
