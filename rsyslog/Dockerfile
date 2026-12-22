@@ -13,8 +13,9 @@ COPY filters/ /etc/rsyslog.d/filters/
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 
-# Create spool and log directories, create non-root user.
-RUN useradd --system --no-create-home --shell /usr/sbin/nologin rsyslog && \
+# Create spool and log directories, create non-root user. The uid is fixed
+# because queue files on the spool volume belong to it across image builds.
+RUN useradd --system --uid 999 --no-create-home --shell /usr/sbin/nologin rsyslog && \
     mkdir -p /var/spool/rsyslog /var/log/network && \
     chown -R rsyslog /var/spool/rsyslog /var/log/network
 

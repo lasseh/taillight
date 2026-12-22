@@ -526,7 +526,7 @@ The standard deployment runs 4 containers on a bridge network:
 - `rsyslog` -- `logger -t healthcheck test` (30s interval)
 - `frontend` -- `wget --spider http://127.0.0.1:8080/healthz` (10s interval)
 
-**Volumes:** `pgdata` for PostgreSQL data persistence. Config mounted read-only at `/config.yml`. All containers use the `json-file` logging driver so container logs never leak into host syslog (the API ships its own logs via the built-in logshipper instead).
+**Volumes:** `pgdata` for PostgreSQL data persistence, and `rsyslog-spool` for logs rsyslog has queued while the database is away, so recreating its container keeps them. Config mounted read-only at `/config.yml`. All containers use the `json-file` logging driver so container logs never leak into host syslog (the API ships its own logs via the built-in logshipper instead).
 
 ### Production (nginx Reverse Proxy)
 
