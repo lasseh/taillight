@@ -488,7 +488,7 @@ With `api: openai`, `model` is the name or alias the server exposes and `num_ctx
 
 ### Environment variable overrides
 
-Any config key can be overridden by setting an environment variable. Viper maps nested keys using underscores: `retention.srvlog_days` becomes `RETENTION_SRVLOG_DAYS`, `netbox.token` becomes `NETBOX_TOKEN`. Secret keys (`LOGSHIPPER_API_KEY`, `LDAP_BIND_PASSWORD`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `NETBOX_TOKEN`, `ANALYSIS_API_KEY`) are explicitly env-bound so they work even without a config-file entry. The following are typically set in `.env` and should not be duplicated in `config.yml`:
+Any config key can be overridden by setting an environment variable. Viper maps nested keys using underscores: `retention.srvlog_days` becomes `RETENTION_SRVLOG_DAYS`, `netbox.token` becomes `NETBOX_TOKEN`. This works without a config-file entry too. `docker-compose.yml` passes the secrets on from `.env`: `SMTP_USERNAME`, `SMTP_PASSWORD`, `LDAP_BIND_PASSWORD`, `OIDC_CLIENT_SECRET`, `NETBOX_TOKEN`, `ANALYSIS_API_KEY` and `LOGSHIPPER_API_KEY`. The following are typically set in `.env` and should not be duplicated in `config.yml`:
 
 - `DATABASE_URL`
 - `LISTEN_ADDR`

@@ -79,6 +79,14 @@ services:
       # Minimum level exported over OTLP; empty leaves config.yml's
       # otlp_min_level (default info).
       OTLP_MIN_LEVEL: ${OTLP_MIN_LEVEL:-}
+      # Secrets. Empty leaves the value from config.yml in force.
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      LDAP_BIND_PASSWORD: ${LDAP_BIND_PASSWORD:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      NETBOX_TOKEN: ${NETBOX_TOKEN:-}
+      ANALYSIS_API_KEY: ${ANALYSIS_API_KEY:-}
+      LOGSHIPPER_API_KEY: ${LOGSHIPPER_API_KEY:-}
     volumes:
       - ./api/config.yml:/config.yml:ro
     networks:

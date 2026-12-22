@@ -453,6 +453,9 @@ func TestLoadNestedSecretEnvOverride(t *testing.T) {
 	t.Setenv("NETBOX_TOKEN", "netbox-secret")
 	t.Setenv("LDAP_BIND_PASSWORD", "ldap-secret")
 	t.Setenv("LOGSHIPPER_API_KEY", "shipper-secret")
+	t.Setenv("SMTP_USERNAME", "smtp-user")
+	t.Setenv("OIDC_CLIENT_SECRET", "oidc-secret")
+	t.Setenv("ANALYSIS_API_KEY", "analysis-secret")
 
 	cfg, err := Load()
 	if err != nil {
@@ -464,12 +467,18 @@ func TestLoadNestedSecretEnvOverride(t *testing.T) {
 		"netbox.token":       cfg.Netbox.Token,
 		"ldap.bind_password": cfg.LDAP.BindPassword,
 		"logshipper.api_key": cfg.LogShipper.APIKey,
+		"smtp.username":      cfg.SMTP.Username,
+		"oidc.client_secret": cfg.OIDC.ClientSecret,
+		"analysis.api_key":   cfg.Analysis.APIKey,
 	}
 	want := map[string]string{
 		"smtp.password":      "smtp-secret",
 		"netbox.token":       "netbox-secret",
 		"ldap.bind_password": "ldap-secret",
 		"logshipper.api_key": "shipper-secret",
+		"smtp.username":      "smtp-user",
+		"oidc.client_secret": "oidc-secret",
+		"analysis.api_key":   "analysis-secret",
 	}
 	for key, got := range cases {
 		if got != want[key] {

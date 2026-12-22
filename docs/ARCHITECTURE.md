@@ -705,7 +705,7 @@ The frontend's nginx serves its own header set plus a report-only CSP (see Deplo
 - **Session tokens** -- 32 bytes of `crypto/rand`, base64-encoded, stored as SHA-256 hash
 - **API keys** -- `tl_` prefix + 43 base62 chars (crypto/rand), stored as SHA-256 hash
 - **Key display** -- Only the first 10 characters stored as `key_prefix` for identification
-- **Secrets via env** -- `SMTP_PASSWORD`, `NETBOX_TOKEN`, `LDAP_BIND_PASSWORD`, `LOGSHIPPER_API_KEY` are explicitly env-bindable so they never need to live in the config file
+- **Secrets via env** -- every secret can be set in the environment instead of the config file, e.g. `SMTP_PASSWORD`, and `docker-compose.yml` passes them on from `.env`
 
 ### Demo Mode
 

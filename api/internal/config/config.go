@@ -320,24 +320,6 @@ func Load(configFile ...string) (Config, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
-	// AutomaticEnv alone does not resolve nested keys that have no default, so
-	// explicitly bind the secret keys the docs promise are env-overridable.
-	// Without this, smtp.password/netbox.token/etc. silently fall back to the
-	// plaintext config file even when the env var is set (audit S4).
-	for _, key := range []string{
-		"logshipper.api_key",
-		"ldap.bind_password",
-		"oidc.client_secret",
-		"smtp.username",
-		"smtp.password",
-		"netbox.token",
-		"analysis.api_key",
-	} {
-		if err := v.BindEnv(key); err != nil {
-			return Config{}, fmt.Errorf("bind env for %q: %w", key, err)
-		}
-	}
-
 	trustedProxies, err := parseTrustedProxies(v.GetStringSlice("trusted_proxies"))
 	if err != nil {
 		return Config{}, err

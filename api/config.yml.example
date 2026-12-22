@@ -114,13 +114,15 @@ notification_workers: 4
 
 # Ship the API's own logs to its applog ingest endpoint.
 # Logs remain on stdout regardless; this adds a second destination.
+# With auth on it needs an API key, or the API refuses its own logs. Create one:
+#   taillight apikey --username <user> --name logshipper
 logshipper:
-  enabled: true
+  enabled: false
   service: "taillight"
   component: "api"
   # host: ""             # Override hostname (defaults to os.Hostname()).
   min_level: "warn"      # Lowest level shipped (debug, info, warn, error). Default: info.
-  # api_key: "changeme"  # Must match an entry in api_keys if auth is enabled.
+  # api_key: "changeme"  # Or set LOGSHIPPER_API_KEY.
 
 # Minimum level of the API's own logs exported over OTLP (debug, info, warn,
 # error). Export runs only when OTEL_EXPORTER_OTLP_ENDPOINT is set; the
