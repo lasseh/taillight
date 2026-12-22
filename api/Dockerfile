@@ -13,11 +13,13 @@ ARG VERSION=dev
 RUN cd api && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /app ./cmd/taillight
 
 FROM alpine:latest
-RUN adduser -D -u 65532 nonroot
-USER nonroot
 COPY --from=build /app /app
 COPY --from=build /src/api/migrations /migrations
 COPY --from=build /src/api/reference /reference
+# The base image lags Alpine's security fixes, and the release scan fails on
+# those. Below the binary, so a cached layer is not reused for a new version.
+RUN apk upgrade --no-cache && adduser -D -u 65532 nonroot
+USER nonroot
 # Run pending migrations (with retry for slow postgres startup) then start the
 # server. serve is exec'd only on a successful migrate; if all attempts fail the
 # container exits non-zero (fail-fast) rather than booting on a half-migrated

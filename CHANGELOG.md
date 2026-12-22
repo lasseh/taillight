@@ -214,6 +214,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Docker: the API and frontend images take Alpine's published security updates when they are built. The base images lag them, and the release scan refused the API image
 - Feeds: the browser's Back button returns to the place you had scrolled to, where it used to jump to the oldest loaded event
 - The status badge on a feed shows the state of that feed's stream, not of any stream. The dashboard offers to reset its layout when every widget is hidden, which it never did
 - Notification, mute and analysis schedule forms no longer close when a text selection ends outside them, and a tall channel form can be scrolled

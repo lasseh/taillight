@@ -21,4 +21,10 @@ COPY docker-entrypoint.sh /docker-entrypoint.d/40-inject-config.sh
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
 COPY nginx.conf /etc/nginx/templates/default.conf.template
 
+# The base image lags Alpine's security fixes. Below the build output, so a
+# cached layer is not reused for a new version.
+USER root
+RUN apk upgrade --no-cache
+USER 101
+
 EXPOSE 8080
