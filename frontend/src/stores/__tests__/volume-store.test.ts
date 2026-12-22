@@ -30,7 +30,7 @@ describe('volume store — capped by_host', () => {
     }
     const useStore = createVolumeStore('volume-test-2', () => Promise.resolve(res), 'hosts')
     const store = useStore()
-    await store.fetchVolume()
+    await store.setPreset('1h', '1m')
     expect(store.groups).toEqual(['web01'])
   })
 })

@@ -82,3 +82,45 @@ func TestIntegration_MetricsSingleSnapshot(t *testing.T) {
 		t.Errorf("EventsBroadcast = %d, want 0", summary.EventsBroadcast)
 	}
 }
+
+// A steady queue must read the same whatever the bucket size, while message
+// counts add up. The summary tells when rsyslog last reported.
+func TestIntegration_RsyslogStatsQueueIsAGauge(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "rsyslog_stats")
+	store := NewStore(pool)
+	ctx := context.Background()
+
+	empty, err := store.GetRsyslogStatsSummary(ctx, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.LatestAt != nil {
+		t.Errorf("latest_at without records = %v, want nil", empty.LatestAt)
+	}
+
+	start := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	for i := range 15 {
+		if _, err := pool.Exec(ctx, `INSERT INTO rsyslog_stats (collected_at, origin, name, stats)
+			VALUES ($1, 'core.queue', 'main Q', '{"msg": "{\"name\":\"main Q\",\"origin\":\"core.queue\",\"size\":100,\"enqueued\":10}"}')`,
+			start.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for field, want := range map[string]float64{"size": 100, "enqueued": 150} {
+		series, err := store.GetRsyslogStatsTimeSeries(ctx, field, model.Interval15Min, 6*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(series) != 1 || series[0].Value != want {
+			t.Errorf("%s over 15 minutes = %+v, want one bucket of %v", field, series, want)
+		}
+	}
+	summary, err := store.GetRsyslogStatsSummary(ctx, 6*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := start.Add(14 * time.Minute); summary.LatestAt == nil || !summary.LatestAt.Equal(want) {
+		t.Errorf("latest_at = %v, want %v", summary.LatestAt, want)
+	}
+}

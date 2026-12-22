@@ -139,12 +139,8 @@ func (s *Store) GetMetricsSummary(ctx context.Context, rangeDur time.Duration) (
 	// Compute rates (per minute).
 	minutes := rangeDur.Minutes()
 	if minutes > 0 {
-		if summary.EventsBroadcast > 0 {
-			summary.EventsRate = float64(summary.EventsBroadcast) / minutes
-		}
-		if summary.AppLogIngestTotal > 0 {
-			summary.IngestRate = float64(summary.AppLogIngestTotal) / minutes
-		}
+		summary.EventsRate = float64(summary.EventsBroadcast+summary.NetlogEventsBroadcast+summary.AppLogEventsBroadcast) / minutes
+		summary.IngestRate = float64(summary.AppLogIngestTotal) / minutes
 	}
 
 	return summary, nil

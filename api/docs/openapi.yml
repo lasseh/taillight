@@ -3495,6 +3495,11 @@ components:
         ingest_rate:
           type: number
           format: double
+        latest_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Newest statistics record in the range, null without any
         components:
           type: array
           items:
@@ -3529,6 +3534,8 @@ components:
       properties:
         sse_clients_srvlog:
           type: integer
+        sse_clients_netlog:
+          type: integer
         sse_clients_applog:
           type: integer
         db_pool_active:
@@ -3540,6 +3547,10 @@ components:
         events_broadcast:
           type: integer
         events_dropped:
+          type: integer
+        netlog_events_broadcast:
+          type: integer
+        netlog_events_dropped:
           type: integer
         applog_events_broadcast:
           type: integer
@@ -3554,6 +3565,7 @@ components:
         events_rate:
           type: number
           format: double
+          description: Events sent to browsers per minute, all feeds
         ingest_rate:
           type: number
           format: double

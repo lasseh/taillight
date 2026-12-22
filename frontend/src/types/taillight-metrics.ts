@@ -7,6 +7,8 @@ export interface TaillightMetricsSummary {
   db_pool_total: number
   events_broadcast: number
   events_dropped: number
+  netlog_events_broadcast: number
+  netlog_events_dropped: number
   applog_events_broadcast: number
   applog_events_dropped: number
   applog_ingest_total: number

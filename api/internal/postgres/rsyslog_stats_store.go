@@ -57,7 +57,8 @@ func (s *Store) GetRsyslogStatsSummary(ctx context.Context, rangeDur time.Durati
 		        COALESCE(SUM((%[1]s ->> 'suspended')::numeric), 0)      AS sum_suspended,
 		        COALESCE(SUM((%[1]s #>> '{discarded.full}')::numeric), 0)
 		          + COALESCE(SUM((%[1]s #>> '{discarded.nf}')::numeric), 0) AS sum_discarded,
-		        COALESCE(MAX((%[1]s ->> 'maxqsize')::numeric), 0)        AS max_qsize
+		        COALESCE(MAX((%[1]s ->> 'maxqsize')::numeric), 0)        AS max_qsize,
+		        MAX(collected_at)                                        AS latest_at
 		 FROM rsyslog_stats
 		 WHERE collected_at >= $1
 		 GROUP BY comp_origin, comp_name
@@ -82,9 +83,13 @@ func (s *Store) GetRsyslogStatsSummary(ctx context.Context, rangeDur time.Durati
 			suspended int64
 			discarded int64
 			maxqsize  int64
+			latestAt  time.Time
 		)
-		if err := rows.Scan(&origin, &name, &submitted, &processed, &failed, &suspended, &discarded, &maxqsize); err != nil {
+		if err := rows.Scan(&origin, &name, &submitted, &processed, &failed, &suspended, &discarded, &maxqsize, &latestAt); err != nil {
 			return model.RsyslogStatsSummary{}, fmt.Errorf("scan rsyslog stats summary: %w", err)
+		}
+		if summary.LatestAt == nil || latestAt.After(*summary.LatestAt) {
+			summary.LatestAt = &latestAt
 		}
 
 		// Build per-component stats JSON for the frontend.
@@ -205,6 +210,7 @@ func (s *Store) GetRsyslogStatsTimeSeries(ctx context.Context, field string, int
 
 	// Filter to match the summary logic and avoid inflated totals.
 	var extraWhere string
+	agg := "SUM"
 	switch field {
 	case "submitted":
 		// Only input origins, exclude worker threads to avoid double-counting.
@@ -221,16 +227,19 @@ func (s *Store) GetRsyslogStatsTimeSeries(ctx context.Context, field string, int
 		// Only the main queue — other queues (action queues, disk-assisted)
 		// would inflate the totals.
 		extraWhere = fmt.Sprintf(` AND %s = 'main Q'`, nameExpr)
+		if field != "enqueued" {
+			agg = "MAX" // a queue length, not a count of messages
+		}
 	}
 
 	query := fmt.Sprintf(
 		`SELECT time_bucket($1::interval, collected_at) AS bucket,
 		        %s AS comp_name,
-		        SUM(COALESCE(%s, 0)) AS val
+		        %s(COALESCE(%s, 0)) AS val
 		 FROM rsyslog_stats
 		 WHERE collected_at >= $2%s
 		 GROUP BY bucket, comp_name
-		 ORDER BY bucket ASC, comp_name`, nameExpr, fieldExpr, extraWhere)
+		 ORDER BY bucket ASC, comp_name`, nameExpr, agg, fieldExpr, extraWhere)
 
 	rows, err := s.pool.Query(ctx, query, interval.String(), since)
 	if err != nil {

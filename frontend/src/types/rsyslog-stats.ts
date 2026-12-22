@@ -16,6 +16,8 @@ export interface RsyslogStatsSummary {
   filter_rate: number
   failure_rate: number
   ingest_rate: number
+  /** Newest statistics record in the range, null without any. */
+  latest_at: string | null
   components: RsyslogStatsComponent[]
 }
 
