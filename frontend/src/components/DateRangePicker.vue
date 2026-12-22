@@ -96,7 +96,10 @@ function formatRange(from: string, to: string): string {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') open.value = false
+  if (e.key === 'Escape' && open.value) {
+    open.value = false
+    e.stopPropagation() // Escape on the feed itself jumps to live
+  }
 }
 </script>
 
