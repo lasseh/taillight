@@ -214,6 +214,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Digests: messages that differ only in a number or an address count as one top issue. Saving a digest schedule returns its time as it was given
 - A request stopped by the 30 second timeout is logged, and `serve` exits with an error when it cannot listen on its port
 - Password resets and deactivations report an error when the user's sessions could not be ended, and revoking an API key no longer answers "not found" when the database fails
 - Login while the LDAP directory is down says so, instead of "invalid username or password". Local accounts still log in

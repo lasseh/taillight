@@ -153,19 +153,13 @@ func (s *Store) UpdateSummarySchedule(ctx context.Context, id int64, ss notifica
 		Set("top_n", ss.TopN).
 		Set("updated_at", time.Now()).
 		Where(sq.Eq{"id": id}).
-		Suffix("RETURNING id, name, enabled, frequency, day_of_week, day_of_month, time_of_day, timezone, event_kinds, severity_max, hostname, top_n, last_run_at, created_at, updated_at").
+		Suffix("RETURNING id, last_run_at, created_at, updated_at").
 		ToSql()
 	if err != nil {
 		return notification.SummarySchedule{}, fmt.Errorf("build query: %w", err)
 	}
 
-	err = tx.QueryRow(ctx, query, args...).Scan(
-		&ss.ID, &ss.Name, &ss.Enabled, &ss.Frequency,
-		&ss.DayOfWeek, &ss.DayOfMonth,
-		&ss.TimeOfDay, &ss.Timezone,
-		&ss.EventKinds, &ss.SeverityMax, &ss.Hostname, &ss.TopN,
-		&ss.LastRunAt, &ss.CreatedAt, &ss.UpdatedAt,
-	)
+	err = tx.QueryRow(ctx, query, args...).Scan(&ss.ID, &ss.LastRunAt, &ss.CreatedAt, &ss.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return notification.SummarySchedule{}, err
 	}
@@ -276,10 +270,10 @@ func (s *Store) GetTopIssues(ctx context.Context, since time.Time, kinds []strin
 
 func (s *Store) getTopSyslogIssues(ctx context.Context, table, kind string, since time.Time, severityMax *int, hostname string, topN int) ([]notification.TopIssue, error) {
 	qb := psq.
-		Select("severity", "hostname", "programname", "left(message, 200) AS message", "COUNT(*) AS cnt").
+		Select("severity", "hostname", "programname", "min(left(message, 200)) AS message", "COUNT(*) AS cnt").
 		From(table).
 		Where(sq.GtOrEq{"received_at": since}).
-		GroupBy("severity", "hostname", "programname", "left(message, 200)").
+		GroupBy("severity", "hostname", "programname", "msg_pattern").
 		OrderBy("severity ASC", "cnt DESC").
 		Limit(uint64(topN))
 
@@ -317,12 +311,12 @@ func (s *Store) getTopSyslogIssues(ctx context.Context, table, kind string, sinc
 
 func (s *Store) getTopAppLogIssues(ctx context.Context, since time.Time, hostname string, topN int) ([]notification.TopIssue, error) {
 	qb := psq.
-		Select("level", "host", "service", "left(msg, 200) AS message", "COUNT(*) AS cnt").
+		Select("level", "host", "service", "min(left(msg, 200)) AS message", "COUNT(*) AS cnt").
 		From("applog_events").
 		Where(sq.GtOrEq{"received_at": since}).
 		Where(sq.NotEq{"level": "DEBUG"}).
 		Where(sq.NotEq{"level": "INFO"}).
-		GroupBy("level", "host", "service", "left(msg, 200)").
+		GroupBy("level", "host", "service", "msg_pattern").
 		OrderBy("CASE level WHEN 'FATAL' THEN 0 WHEN 'ERROR' THEN 1 WHEN 'WARN' THEN 2 ELSE 3 END ASC", "cnt DESC").
 		Limit(uint64(topN))
 

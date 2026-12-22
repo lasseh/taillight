@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
@@ -1333,6 +1334,56 @@ func startSrvlogListener(t *testing.T, pool *pgxpool.Pool, tune func(*Listener))
 		}
 	})
 	return ch
+}
+
+// TestIntegration_SummaryTopIssues: messages that differ only in a number are
+// one issue, and an update hands back the schedule as it was given.
+func TestIntegration_SummaryTopIssues(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "netlog_events", "srvlog_events", "applog_events", "summary_schedules")
+	store := NewStore(pool)
+	ctx := context.Background()
+	now := time.Now()
+
+	for i := range 5 {
+		insertSrvlogEvent(t, pool, now, "h1", "", 3, fmt.Sprintf("Failed password from 10.0.0.%d port %d", i, 40000+i))
+	}
+	insertSrvlogEvent(t, pool, now, "h1", "", 3, "disk full")
+	insertSrvlogEvent(t, pool, now, "h1", "", 3, "disk full")
+	for i := range 3 {
+		if _, err := pool.Exec(ctx, `INSERT INTO applog_events (received_at, timestamp, level, service, host, msg)
+			VALUES ($1, $1, 'ERROR', 'api', 'h1', $2)`, now, fmt.Sprintf("request %d failed", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	issues, err := store.GetTopIssues(ctx, now.Add(-time.Hour), []string{"srvlog", "applog"}, nil, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for _, is := range issues {
+		got[is.Message] = is.Count
+	}
+	want := map[string]int64{"Failed password from 10.0.0.0 port 40000": 5, "request 0 failed": 3, "disk full": 2}
+	if !maps.Equal(got, want) {
+		t.Errorf("top issues = %v, want %v", got, want)
+	}
+
+	sched, err := store.CreateSummarySchedule(ctx, notification.SummarySchedule{
+		Name: "daily", Frequency: "daily", TimeOfDay: "07:00", Timezone: "UTC", EventKinds: []string{"srvlog"}, TopN: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched.TimeOfDay = "08:30"
+	updated, err := store.UpdateSummarySchedule(ctx, sched.ID, sched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.TimeOfDay != "08:30" || updated.Name != "daily" {
+		t.Errorf("updated schedule = %+v, want time 08:30", updated)
+	}
 }
 
 // insertListenerRow inserts one srvlog row through db, a pool or an open
