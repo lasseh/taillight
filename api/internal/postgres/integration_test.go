@@ -222,6 +222,40 @@ func TestIntegration_AppLogBatchInsertOrder(t *testing.T) {
 	}
 }
 
+// TestIntegration_AppLogBatchKeepsGoodEntries verifies that an entry Postgres
+// refuses costs only itself, and that no entry is stored twice.
+func TestIntegration_AppLogBatchKeepsGoodEntries(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "applog_events")
+	store := NewStore(pool)
+	ts := time.Now().UTC()
+	entry := func(msg, attrs string) model.AppLogEvent {
+		return model.AppLogEvent{Timestamp: ts, Level: "INFO", Service: "svc", Host: "h", Msg: msg, Attrs: json.RawMessage(attrs)}
+	}
+	batch := []model.AppLogEvent{entry("first", `{"n":1}`), entry("refused", `{"k":"\ud800"}`), entry("last", `{"n":2}`)}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := store.InsertLogBatch(cancelled, batch); err == nil {
+		t.Errorf("cancelled context: got %d events and no error", len(got))
+	}
+
+	inserted, err := store.InsertLogBatch(context.Background(), batch)
+	if err != nil {
+		t.Fatalf("InsertLogBatch: %v", err)
+	}
+	if len(inserted) != 2 || inserted[0].Msg != "first" || inserted[1].Msg != "last" || inserted[0].ID == 0 {
+		t.Errorf("inserted = %+v, want first and last", inserted)
+	}
+	var stored string
+	if err := pool.QueryRow(context.Background(), `SELECT string_agg(msg, ',' ORDER BY id) FROM applog_events`).Scan(&stored); err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if stored != "first,last" {
+		t.Errorf("stored %q, want first,last", stored)
+	}
+}
+
 // TestIntegration_GetAPIKeyByHash verifies the API-key/user join maps every
 // field correctly — the lookup the API-key middleware relies on.
 func TestIntegration_GetAPIKeyByHash(t *testing.T) {

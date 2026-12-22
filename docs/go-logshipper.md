@@ -661,7 +661,7 @@ server config, the `Authorization` header is optional.
 | `host`      | **yes**  | string | 256 chars  | Hostname or instance identifier                             |
 | `component` | no       | string | 128 chars  | Component or subsystem label                                |
 | `source`    | no       | string | 256 chars  | Source file and line (e.g., `main.go:42`)                   |
-| `attrs`     | no       | object | 64 KB      | Arbitrary JSON key-value pairs                              |
+| `attrs`     | no       | object | 64 KB      | Arbitrary JSON key-value pairs. Numbers take at most 16383 fraction digits and an exponent within ±400. Invalid UTF-8, NUL and unpaired surrogates are stored as U+FFFD |
 
 ### Batch limits
 
@@ -676,7 +676,7 @@ server config, the `Authorization` header is optional.
 {"accepted": 5}
 ```
 
-The `accepted` field contains the number of entries stored.
+The `accepted` field contains the number of entries stored. It is lower than the batch size when the database refused the content of an entry; the rest of the batch is stored.
 
 ### Error responses
 

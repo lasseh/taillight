@@ -32,9 +32,10 @@ func splitLocations(conf string) (server string, locations []string) {
 }
 
 func headersSet(conf string) []string {
-	var names []string
-	for _, m := range proxySetHeader.FindAllStringSubmatch(conf, -1) {
-		names = append(names, m[1])
+	matches := proxySetHeader.FindAllStringSubmatch(conf, -1)
+	names := make([]string, len(matches))
+	for i, m := range matches {
+		names[i] = m[1]
 	}
 	return names
 }

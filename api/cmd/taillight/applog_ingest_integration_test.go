@@ -53,6 +53,33 @@ func TestIntegration_IngestStoresEntriesWithNULBytes(t *testing.T) {
 	}
 }
 
+// TestIntegration_IngestRepairsSurrogateEscapes sends an attrs jsonb refuses
+// between two good entries, and expects all three stored.
+func TestIntegration_IngestRepairsSurrogateEscapes(t *testing.T) {
+	pool := applogTestPool(t)
+	ctx := context.Background()
+	logger := slog.New(slog.DiscardHandler)
+	ingest := handler.NewAppLogIngestHandler(postgres.NewStore(pool), broker.NewAppLogBroker(logger), logger, nil)
+
+	ts := time.Now().UTC().Format(time.RFC3339)
+	entry := func(attrs string) string {
+		return `{"timestamp":"` + ts + `","level":"INFO","msg":"m","service":"api","host":"web01","attrs":` + attrs + `}`
+	}
+	body := `{"logs":[` + entry(`{"n":1}`) + `,` + entry(`{"k":"a\ud83d"}`) + `,` + entry(`{"n":2}`) + `]}`
+	rec := httptest.NewRecorder()
+	ingest.Ingest(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/applog/ingest", strings.NewReader(body)))
+	if rec.Code != http.StatusAccepted || strings.TrimSpace(rec.Body.String()) != `{"accepted":3}` {
+		t.Fatalf("got %d %s, want 202 with accepted 3", rec.Code, rec.Body.String())
+	}
+	var attr string
+	if err := pool.QueryRow(ctx, `SELECT attrs->>'k' FROM applog_events WHERE attrs ? 'k'`).Scan(&attr); err != nil {
+		t.Fatalf("query stored entry: %v", err)
+	}
+	if attr != "a\ufffd" {
+		t.Errorf("stored attr = %q, want the lone surrogate replaced", attr)
+	}
+}
+
 // TestIntegration_IngestAttrsStoredTextStaysWithinCap ingests the largest
 // attrs the size limit admits when it is made of numbers written with
 // exponents, and checks that Postgres prints the stored value within 64 KB.

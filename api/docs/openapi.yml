@@ -1604,7 +1604,8 @@ paths:
       summary: Ingest application log batch
       description: |
         Accepts up to 1 000 log entries per request (max 5 MB body).
-        Entries are inserted atomically and broadcast to SSE clients.
+        Entries are stored and broadcast to SSE clients. An entry whose
+        content the database refuses is skipped and the rest are stored.
       requestBody:
         required: true
         content:
@@ -1621,7 +1622,9 @@ paths:
                 properties:
                   accepted:
                     type: integer
-                    description: Number of entries inserted
+                    description: |
+                      Number of entries stored; lower than the batch size when
+                      some were skipped
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -3310,7 +3313,9 @@ components:
           description: |
             At most 64 KB. A number written with an exponent counts at the
             length of its full positional form, and its exponent must be
-            within -400 to 400.
+            within -400 to 400. A number can have at most 16383 fraction
+            digits. Invalid UTF-8, NUL and unpaired surrogate escapes are
+            stored as U+FFFD.
 
     # ── Stats ─────────────────────────────────────────────────────────────
     VolumeBucket:

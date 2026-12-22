@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/go-chi/chi/v5/middleware"
 
@@ -35,11 +36,14 @@ const (
 	// applogMaxAttrsExponent bounds the exponent of each number in attrs.
 	// Every float64 value can be written within it.
 	applogMaxAttrsExponent = 400
+	// applogMaxAttrsScale is the most fraction digits Postgres jsonb stores.
+	applogMaxAttrsScale = 16383
 )
 
 var (
 	errAttrsTooLarge = errors.New("attrs exceeds 64KB limit")
 	errAttrsExponent = errors.New("attrs holds a number with an exponent outside -400 to 400")
+	errAttrsScale    = errors.New("attrs holds a number with more than 16383 fraction digits")
 )
 
 // invalidLevelMessage lists the canonical levels and every accepted alias,
@@ -148,7 +152,8 @@ func (h *AppLogIngestHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 		if len(entry.Source) > applogMaxSourceLen {
 			errs = append(errs, idx+"source exceeds 256 char limit")
 		}
-		if err := checkAttrs(entry.Attrs); err != nil {
+		req.Logs[i].Attrs = repairAttrs(entry.Attrs)
+		if err := checkAttrs(req.Logs[i].Attrs); err != nil {
 			errs = append(errs, idx+err.Error())
 		}
 	}
@@ -177,7 +182,7 @@ func (h *AppLogIngestHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 			Host:      replaceNUL(entry.Host),
 			Msg:       replaceNUL(entry.Msg),
 			Source:    replaceNUL(entry.Source),
-			Attrs:     replaceNULEscapes(entry.Attrs),
+			Attrs:     entry.Attrs, // Already repaired during validation.
 			SourceIP:  sourceIP,
 			APIKeyID:  apiKeyID,
 		}
@@ -193,6 +198,11 @@ func (h *AppLogIngestHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 		LoggerFromContext(r.Context()).Error("insert log batch failed", "err", err, "batch_size", len(events))
 		writeError(w, http.StatusInternalServerError, "insert_failed", "failed to store log entries")
 		return
+	}
+
+	if skipped := len(events) - len(inserted); skipped > 0 {
+		LoggerFromContext(r.Context()).Warn("log entries skipped: the database refused their content",
+			"batch_size", len(events), "stored", len(inserted), "skipped", skipped)
 	}
 
 	metrics.AppLogIngestBatchesTotal.Inc()
@@ -211,11 +221,12 @@ func (h *AppLogIngestHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 	writeJSONStatus(w, http.StatusAccepted, map[string]int{"accepted": len(inserted)})
 }
 
-// checkAttrs applies the attrs size limit to raw, which must be valid JSON.
-// Postgres stores attrs as jsonb and prints each number in full positional
-// notation, so a number written with an exponent prints longer than it was
-// sent. The size counts each such number at its printed length, which is at
-// most its raw length plus the magnitude of its exponent.
+// checkAttrs applies the attrs size limit to raw, which must be valid JSON,
+// and refuses a number jsonb cannot store. Postgres stores attrs as jsonb and
+// prints each number in full positional notation, so a number written with an
+// exponent prints longer than it was sent. The size counts each such number at
+// its printed length, which is at most its raw length plus the magnitude of its
+// exponent.
 func checkAttrs(raw json.RawMessage) error {
 	size := len(raw)
 	if size > applogMaxAttrsLen {
@@ -235,17 +246,20 @@ func checkAttrs(raw json.RawMessage) error {
 		if !ok {
 			continue
 		}
-		i := strings.IndexAny(string(n), "eE")
-		if i < 0 {
-			continue
+		mantissa, exp := string(n), 0
+		if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
+			exp, err = strconv.Atoi(mantissa[i+1:])
+			if err != nil || exp > applogMaxAttrsExponent || exp < -applogMaxAttrsExponent {
+				return errAttrsExponent
+			}
+			mantissa = mantissa[:i]
+			size += max(exp, -exp)
+			if size > applogMaxAttrsLen {
+				return errAttrsTooLarge
+			}
 		}
-		exp, err := strconv.ParseInt(string(n[i+1:]), 10, 64)
-		if err != nil || exp > applogMaxAttrsExponent || exp < -applogMaxAttrsExponent {
-			return errAttrsExponent
-		}
-		size += int(max(exp, -exp))
-		if size > applogMaxAttrsLen {
-			return errAttrsTooLarge
+		if _, fraction, _ := strings.Cut(mantissa, "."); len(fraction)-exp > applogMaxAttrsScale {
+			return errAttrsScale
 		}
 	}
 }
@@ -256,21 +270,44 @@ func replaceNUL(s string) string {
 	return strings.ReplaceAll(s, "\x00", "\ufffd")
 }
 
-// replaceNULEscapes swaps every \u0000 escape in raw JSON for \ufffd, in place,
-// because Postgres jsonb rejects it for the same reason. The escapes have the
-// same length. The scan skips each escaped byte, so the text \\u0000, an
-// escaped backslash, is left alone.
-func replaceNULEscapes(raw json.RawMessage) json.RawMessage {
-	for i := 0; i < len(raw)-1; i++ {
-		if raw[i] != '\\' {
+// repairAttrs returns a copy of raw, which must be valid JSON, with the text
+// Postgres jsonb rejects swapped for U+FFFD: invalid UTF-8, \u0000 escapes, and
+// surrogate escapes without their other half. The result can be longer than
+// raw. The scan skips each escaped byte, so the text \\u0000, an escaped
+// backslash, is left alone.
+func repairAttrs(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	out := bytes.ToValidUTF8(raw, []byte("\ufffd"))
+	for i := 0; i < len(out)-1; i++ {
+		if out[i] != '\\' {
 			continue
 		}
-		if bytes.HasPrefix(raw[i:], []byte(`\u0000`)) {
-			copy(raw[i:], `\ufffd`)
+		r := unicodeEscape(out[i:])
+		switch {
+		case utf16.IsSurrogate(r) && utf16.DecodeRune(r, unicodeEscape(out[i+6:])) != '\ufffd':
+			i += 11 // a valid pair, two escapes
+		case r == 0 || utf16.IsSurrogate(r):
+			copy(out[i:], `\ufffd`)
+			i += 5
+		default:
+			i++
 		}
-		i++
 	}
-	return raw
+	return out
+}
+
+// unicodeEscape returns the value of the \uXXXX escape b starts with, or -1.
+func unicodeEscape(b []byte) rune {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return -1
+	}
+	v, err := strconv.ParseUint(string(b[2:6]), 16, 16)
+	if err != nil {
+		return -1
+	}
+	return rune(v)
 }
 
 // resolveSourceIP normalizes a resolved client IP for storage in the Postgres

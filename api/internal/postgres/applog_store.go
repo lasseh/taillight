@@ -10,6 +10,7 @@ import (
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/lasseh/taillight/internal/model"
 )
@@ -30,29 +31,38 @@ var allowedAppLogMetaColumns = map[string]struct{}{
 	"host":      {},
 }
 
+const insertAppLogSQL = `INSERT INTO applog_events
+		(timestamp, level, service, component, host, msg, source, attrs, source_ip, api_key_id)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::inet, $10)
+	RETURNING id, received_at, timestamp, level, service, component, host, msg, source, attrs,
+	          source_ip::text, api_key_id`
+
+func insertAppLogArgs(e model.AppLogEvent) []any {
+	return []any{
+		e.Timestamp, e.Level, e.Service, e.Component, e.Host, e.Msg, e.Source, []byte(e.Attrs),
+		e.SourceIP, e.APIKeyID,
+	}
+}
+
 // InsertLogBatch inserts a batch of log events using pgx Batch API for efficiency.
-// Returns the inserted events with populated ID and ReceivedAt.
+// Returns the inserted events with populated ID and ReceivedAt. When Postgres
+// refuses the content of an entry, only that entry is left out of the result.
 func (s *Store) InsertLogBatch(ctx context.Context, events []model.AppLogEvent) ([]model.AppLogEvent, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
+	inserted, err := s.insertLogBatch(ctx, events)
+	if isDataException(err) {
+		// The batch is one implicit transaction, so nothing was stored.
+		return s.insertLogsSingly(ctx, events)
+	}
+	return inserted, err
+}
 
+func (s *Store) insertLogBatch(ctx context.Context, events []model.AppLogEvent) ([]model.AppLogEvent, error) {
 	batch := &pgx.Batch{}
-	const insertSQL = `INSERT INTO applog_events
-			(timestamp, level, service, component, host, msg, source, attrs, source_ip, api_key_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::inet, $10)
-		RETURNING id, received_at, timestamp, level, service, component, host, msg, source, attrs,
-		          source_ip::text, api_key_id`
-
 	for _, e := range events {
-		var attrsBytes []byte
-		if e.Attrs != nil {
-			attrsBytes = []byte(e.Attrs)
-		}
-		batch.Queue(insertSQL,
-			e.Timestamp, e.Level, e.Service, e.Component, e.Host, e.Msg, e.Source, attrsBytes,
-			e.SourceIP, e.APIKeyID,
-		)
+		batch.Queue(insertAppLogSQL, insertAppLogArgs(e)...)
 	}
 
 	results := s.pool.SendBatch(ctx, batch)
@@ -60,19 +70,9 @@ func (s *Store) InsertLogBatch(ctx context.Context, events []model.AppLogEvent) 
 	inserted := make([]model.AppLogEvent, 0, len(events))
 	for range events {
 		var e model.AppLogEvent
-		var attrs []byte
-		err := results.QueryRow().Scan(
-			&e.ID, &e.ReceivedAt, &e.Timestamp,
-			&e.Level, &e.Service, &e.Component,
-			&e.Host, &e.Msg, &e.Source, &attrs,
-			&e.SourceIP, &e.APIKeyID,
-		)
-		if err != nil {
+		if err := scanAppLog(results.QueryRow(), &e); err != nil {
 			results.Close() //nolint:errcheck // error-path cleanup; scan error already returned.
 			return nil, fmt.Errorf("insert log event: %w", err)
-		}
-		if attrs != nil {
-			e.Attrs = json.RawMessage(attrs)
 		}
 		inserted = append(inserted, e)
 	}
@@ -82,6 +82,30 @@ func (s *Store) InsertLogBatch(ctx context.Context, events []model.AppLogEvent) 
 	}
 
 	return inserted, nil
+}
+
+// insertLogsSingly inserts events one at a time and skips those whose content
+// Postgres refuses. Any other error ends the pass.
+func (s *Store) insertLogsSingly(ctx context.Context, events []model.AppLogEvent) ([]model.AppLogEvent, error) {
+	inserted := make([]model.AppLogEvent, 0, len(events))
+	for i := range events {
+		var e model.AppLogEvent
+		err := scanAppLog(s.pool.QueryRow(ctx, insertAppLogSQL, insertAppLogArgs(events[i])...), &e)
+		if isDataException(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("insert log event: %w", err)
+		}
+		inserted = append(inserted, e)
+	}
+	return inserted, nil
+}
+
+// isDataException reports whether Postgres refused a value (SQLSTATE class 22).
+func isDataException(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "22")
 }
 
 // GetAppLog returns a single log event by ID.

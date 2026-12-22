@@ -209,6 +209,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- One app log entry whose `attrs` Postgres refuses no longer fails its whole ingest batch. Invalid UTF-8 and unpaired surrogate escapes in `attrs` are stored as U+FFFD, a number with more than 16383 fraction digits is refused with a 400 naming the entry, and any other refused entry is skipped and logged while the rest are stored
 - Frontend image: the `/api` proxy's DNS resolver is read from the container's `/etc/resolv.conf` at start instead of being hardcoded to Docker's `127.0.0.11`, so `/api` through the frontend container also works under Podman
 - `pkg/logshipper`: an empty message ships as `(empty)` and a record with a zero time is stamped with the current time. The ingest API rejects both, and one such entry took its whole batch and the next one with it
 - `pkg/logshipper`: `New` returns an error when `Service` or `Component` is over 128 bytes or `Host` over 256, the ingest API's limits, instead of starting a handler whose every batch is rejected

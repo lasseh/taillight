@@ -103,7 +103,7 @@ The applog pipeline uses HTTP ingest instead of rsyslog, and broadcasts in-proce
 
 3. **Server-captured metadata** -- The handler stamps `source_ip` (the resolved client IP) and `api_key_id` (the authenticating key) onto each row. Both come from the request context, never the body, so shippers cannot spoof them.
 
-4. **Batch INSERT** -- Validated entries are inserted via `store.InsertLogBatch` (pgx batch, `RETURNING` populates `id` and `received_at`). A trigger maintains the `applog_meta_cache` table; another computes `msg_pattern`.
+4. **Batch INSERT** -- Validated entries are inserted via `store.InsertLogBatch` (pgx batch, `RETURNING` populates `id` and `received_at`). If the database refuses an entry's content, the batch is retried one entry at a time and only that entry is skipped. A trigger maintains the `applog_meta_cache` table; another computes `msg_pattern`.
 
 5. **AppLogBroker fan-out** -- The ingest handler calls `broker.Broadcast(event)` for each inserted event — same generic broker, per-client filters, 512-slot buffered channels, drop-on-full.
 

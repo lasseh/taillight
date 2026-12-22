@@ -598,6 +598,8 @@ func (s *Store) InsertLogBatch(ctx context.Context, events []model.AppLogEvent) 
 
 Each INSERT uses `RETURNING` so the caller gets back the populated `id` and `received_at` without additional queries.
 
+The batch is one implicit transaction, so one refused row fails it all. When it fails on a data exception (SQLSTATE class 22), the entries are inserted one by one and only the refused ones are skipped; any other error is returned.
+
 ### Meta caching
 
 Distinct values for filter dropdowns (hostnames, programs, services, etc.) come from trigger-maintained cache tables (`srvlog_meta_cache`, `netlog_meta_cache`, `applog_meta_cache`) rather than live `SELECT DISTINCT` queries over hypertables. Only whitelisted columns are allowed:
