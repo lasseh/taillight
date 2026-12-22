@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/lasseh/taillight/internal/auth"
 	"github.com/lasseh/taillight/internal/ldap"
@@ -249,6 +250,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			attrs = append(attrs, "auth_source", denied.AuthSource)
 		}
 		logger.Warn("login failed: "+denied.Reason, attrs...)
+		if errors.Is(err, auth.ErrDirectoryDown) {
+			writeError(w, http.StatusServiceUnavailable, "directory_unavailable", "the login directory is not answering, only local accounts can log in")
+			return
+		}
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
@@ -588,8 +593,13 @@ func (h *AuthHandler) RevokeKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key, err := h.store.GetAPIKeyByID(r.Context(), id)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "key not found")
+		return
+	}
+	if err != nil {
+		LoggerFromContext(r.Context()).Error("revoke key: get key", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to revoke key")
 		return
 	}
 	// Another user's key needs the caller's admin grant, which an API key
@@ -739,6 +749,8 @@ func (h *AuthHandler) SetUserActive(w http.ResponseWriter, r *http.Request) {
 	if !req.Active {
 		if err := h.store.DeleteUserSessions(r.Context(), id); err != nil {
 			LoggerFromContext(r.Context()).Error("delete user sessions on deactivate", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "user deactivated, but their sessions could not be ended: try again")
+			return
 		}
 	}
 
@@ -829,6 +841,8 @@ func (h *AuthHandler) UpdateUserPassword(w http.ResponseWriter, r *http.Request)
 	// Invalidate all existing sessions for the target user.
 	if err := h.store.DeleteUserSessions(r.Context(), id); err != nil {
 		LoggerFromContext(r.Context()).Error("delete user sessions on password change", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "password changed, but the user's sessions could not be ended: try again")
+		return
 	}
 
 	writeJSON(w, map[string]string{"status": "ok"})

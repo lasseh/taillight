@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/lasseh/taillight/internal/auth"
+	"github.com/lasseh/taillight/internal/ldap"
 	"github.com/lasseh/taillight/internal/model"
 	"github.com/lasseh/taillight/internal/postgres"
 )
@@ -414,6 +416,65 @@ func TestLogoutAll(t *testing.T) {
 						t.Error("expected tl_session cookie MaxAge to be -1")
 					}
 				}
+			}
+		})
+	}
+}
+
+// downDirectory is an LDAP directory that cannot be reached.
+type downDirectory struct{}
+
+func (downDirectory) Authenticate(context.Context, string, string) (*ldap.Result, error) {
+	return nil, errors.New("connection refused")
+}
+
+// TestLogin_DirectoryDown: a user the directory would know must not read that
+// their password is wrong, and a local account still logs in.
+func TestLogin_DirectoryDown(t *testing.T) {
+	shared := loginRL // spent by the other login tests
+	loginRL = newIPRateLimiter(loginRateLimit, loginRateBurst, loginLimiterTTL)
+	t.Cleanup(func() { loginRL = shared })
+	for _, tt := range []struct {
+		name, password string
+		store          *mockAuthStore
+		wantStatus     int
+	}{
+		{"no local account", "x", &mockAuthStore{userErr: pgx.ErrNoRows}, http.StatusServiceUnavailable},
+		{"local account, wrong password", "x", &mockAuthStore{user: testUser(t)}, http.StatusServiceUnavailable},
+		{"local account", "correctpassword", &mockAuthStore{user: testUser(t)}, http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewAuthHandler(tt.store, downDirectory{}, nil, false)
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/login",
+				strings.NewReader(`{"username":"testuser","password":"`+tt.password+`"}`))
+			rec := httptest.NewRecorder()
+			h.Login(rec, req)
+			if rec.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d; body: %s", rec.Code, tt.wantStatus, rec.Body)
+			}
+		})
+	}
+}
+
+// TestSessionsNotEnded: the caller must learn that the old sessions still work.
+func TestSessionsNotEnded(t *testing.T) {
+	admin := &model.User{ID: pgtype.UUID{Bytes: [16]byte{1}, Valid: true}, Username: "admin", IsAdmin: true, IsActive: true}
+	h := NewAuthHandler(&mockAuthStore{delSessErr: errors.New("db down")}, nil, nil, false)
+	for name, tt := range map[string]struct {
+		handle http.HandlerFunc
+		body   string
+	}{
+		"password reset": {h.UpdateUserPassword, `{"password":"longenough"}`},
+		"deactivate":     {h.SetUserActive, `{"active":false}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("id", "00000002-0000-0000-0000-000000000000")
+			ctx := context.WithValue(auth.WithUser(context.Background(), admin), chi.RouteCtxKey, rctx)
+			rec := httptest.NewRecorder()
+			tt.handle(rec, httptest.NewRequestWithContext(ctx, http.MethodPatch, "/", strings.NewReader(tt.body)))
+			if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "sessions could not be ended") {
+				t.Errorf("got %d %s", rec.Code, rec.Body)
 			}
 		})
 	}
@@ -834,6 +895,13 @@ func TestRevokeKey(t *testing.T) {
 			keyID:      "00000001-0000-0000-0000-000000000000",
 			store:      &mockAuthStore{keyByIDErr: pgx.ErrNoRows},
 			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "key lookup fails",
+			user:       user,
+			keyID:      "00000001-0000-0000-0000-000000000000",
+			store:      &mockAuthStore{keyByIDErr: errors.New("db down")},
+			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:  "other users key forbidden",

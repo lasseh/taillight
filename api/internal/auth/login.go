@@ -49,6 +49,9 @@ type DeniedError struct {
 
 func (e *DeniedError) Error() string { return "login denied: " + e.Reason }
 
+// ErrDirectoryDown reports that the LDAP directory could not be asked.
+var ErrDirectoryDown = errors.New("login directory is not answering")
+
 // Unwrap makes errors.Is(err, ErrInvalidCredentials) hold.
 func (e *DeniedError) Unwrap() error { return ErrInvalidCredentials }
 
@@ -95,15 +98,22 @@ func NewLogin(store LoginStore, dir ldap.Authenticator) *Login {
 // falls through to local login; a directory
 // that rejects the password or the user's groups does not. It returns a
 // *DeniedError for a denial and any other error for an infrastructure
-// failure. logger receives the directory
-// outage that triggers the fallback.
+// failure. A denial that only means the user has no local account, because the
+// directory could not be asked, also matches ErrDirectoryDown. logger receives
+// the directory outage that triggers the fallback.
 func (l *Login) Password(ctx context.Context, logger *slog.Logger, username, password string) (model.User, error) {
 	user, ok, err := l.directory(ctx, logger, username, password)
-	if err != nil {
+	down := errors.Is(err, ErrDirectoryDown)
+	if err != nil && !down {
 		return model.User{}, err
 	}
 	if !ok {
 		user, err = l.local(ctx, username, password)
+		// The same answer for every denial, so that an outage does not show
+		// which usernames exist.
+		if _, denied := errors.AsType[*DeniedError](err); denied && down {
+			return model.User{}, fmt.Errorf("%w: %w", ErrDirectoryDown, err)
+		}
 		if err != nil {
 			return model.User{}, err
 		}
@@ -122,7 +132,7 @@ func (l *Login) Password(ctx context.Context, logger *slog.Logger, username, pas
 }
 
 // directory tries LDAP. ok is false when login should fall through to the
-// local table.
+// local table, with ErrDirectoryDown if that is because of an outage.
 func (l *Login) directory(ctx context.Context, logger *slog.Logger, username, password string) (user model.User, ok bool, err error) {
 	if l.ldap == nil {
 		return model.User{}, false, nil
@@ -158,7 +168,7 @@ func (l *Login) directory(ctx context.Context, logger *slog.Logger, username, pa
 		return model.User{}, false, denied("LDAP wrong password")
 	default:
 		logger.Error("login: LDAP error, falling back to local auth", "err", err, "username", username)
-		return model.User{}, false, nil
+		return model.User{}, false, ErrDirectoryDown
 	}
 }
 

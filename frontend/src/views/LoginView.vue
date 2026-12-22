@@ -83,7 +83,8 @@ async function handleSubmit() {
     await auth.login(username.value, password.value)
     router.push(redirectTarget)
   } catch (e) {
-    if (e instanceof ApiError && e.status >= 502 && e.status <= 504) {
+    const refused = e instanceof ApiError && e.code === 'directory_unavailable'
+    if (e instanceof ApiError && e.status >= 502 && e.status <= 504 && !refused) {
       error.value = 'API is unreachable — it may be down or restarting'
     } else if (e instanceof ApiError) {
       error.value = e.message

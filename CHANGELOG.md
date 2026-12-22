@@ -214,6 +214,8 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Password resets and deactivations report an error when the user's sessions could not be ended, and revoking an API key no longer answers "not found" when the database fails
+- Login while the LDAP directory is down says so, instead of "invalid username or password". Local accounts still log in
 - Python SDK: `logger.exception()` now sends the traceback, as the `exception` attr. A failed batch is sent once more instead of being dropped, and what is left at exit goes out in requests the server accepts. Entries the server would refuse are made to fit, since one of them took its whole batch with it. An `endpoint` that is not a URL raises `ValueError` instead of losing every log in silence, redirects are not followed, and `send_failed` counts entries, not batches
 - Analysis pages: a failed first load no longer stays on screen after later ones succeed, and a deleted report is not requested again every 3 seconds
 - Feeds: Escape and focus mode act only on the feed on screen, where they used to throw away the scrolled-back history of the others, and Escape in a dropdown or search field no longer jumps to live
