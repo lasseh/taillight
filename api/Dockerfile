@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine AS build
+FROM golang:alpine AS build
 WORKDIR /src
 # Copy both modules so the replace directive resolves.
 COPY api/go.mod api/go.sum ./api/
@@ -12,7 +12,7 @@ ARG VERSION=dev
 # the repo.
 RUN cd api && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /app ./cmd/taillight
 
-FROM alpine:3.23
+FROM alpine:latest
 RUN adduser -D -u 65532 nonroot
 USER nonroot
 COPY --from=build /app /app

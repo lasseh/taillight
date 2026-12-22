@@ -99,7 +99,7 @@ All three feeds are always enabled — a feed you don't point logs at simply sta
 
 | Technology | Version | Purpose |
 |------------|---------|---------|
-| Go | 1.26+ | Backend API server, SSE broker, CLI tools |
+| Go | 1.27+ | Backend API server, SSE broker, CLI tools |
 | chi | v5 | HTTP router with middleware (request ID, CORS, recovery, timeouts) |
 | pgx | v5 | PostgreSQL driver with connection pooling |
 | golang-migrate | v4 | Database schema migrations |
@@ -176,7 +176,7 @@ taillight/
 ### Prerequisites
 
 - Docker and Docker Compose (for the full stack)
-- Go 1.26+ (for local backend development)
+- Go 1.27+ (for local backend development)
 - Node.js 20.19+ / 22.12+ and npm (for local frontend development; required by Vite 8)
 
 ### Docker Compose quickstart

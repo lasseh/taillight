@@ -1,4 +1,4 @@
-FROM debian:trixie-slim
+FROM debian:stable-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN echo 'dbconfig-common dbconfig-common/dbconfig-install boolean false' | debconf-set-selections && \
