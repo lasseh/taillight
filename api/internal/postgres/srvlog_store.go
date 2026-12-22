@@ -265,9 +265,9 @@ func (s *Store) GetSeverityVolume(ctx context.Context, interval model.VolumeInte
 }
 
 // GetSrvlogSummary returns summary statistics for the given range.
-// Uses srvlog_summary_hourly continuous aggregate.
+// Uses srvlog_summary_hourly for whole hours (see eventCounts).
 func (s *Store) GetSrvlogSummary(ctx context.Context, rangeDur time.Duration) (model.SyslogSummary, error) {
-	return s.getSyslogSummary(ctx, "srvlog_summary_hourly", rangeDur)
+	return s.getSyslogSummary(ctx, "srvlog", rangeDur)
 }
 
 // GetSrvlogDeviceSummary returns aggregated device information for the given hostname.

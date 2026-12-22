@@ -275,19 +275,20 @@ func (s *Store) GetAppLogSeverityVolume(ctx context.Context, interval model.Volu
 }
 
 // GetAppLogSummary returns summary statistics for the given range.
-// Uses applog_summary_hourly continuous aggregate.
+// Uses applog_summary_hourly for whole hours (see eventCounts).
 func (s *Store) GetAppLogSummary(ctx context.Context, rangeDur time.Duration) (model.AppLogSummary, error) {
 	since := time.Now().UTC().Add(-rangeDur)
 	prevStart := since.Add(-rangeDur)
+	counts := eventCounts("applog_summary_hourly", "applog_events", "service, level")
 
-	// Get current totals by level from the continuous aggregate.
+	// Get current totals by level.
 	query := `SELECT level, SUM(cnt) AS cnt
-	          FROM applog_summary_hourly
+	          FROM ` + counts + `
 	          WHERE bucket >= $1
 	          GROUP BY level
 	          ORDER BY level`
 
-	rows, err := s.pool.Query(ctx, query, since)
+	rows, err := s.pool.Query(ctx, query, since, prevStart)
 	if err != nil {
 		return model.AppLogSummary{}, fmt.Errorf("applog summary query: %w", err)
 	}
@@ -322,8 +323,8 @@ func (s *Store) GetAppLogSummary(ctx context.Context, rangeDur time.Duration) (m
 	// Get previous period total for trend calculation.
 	var prevTotal int64
 	err = s.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(cnt), 0) FROM applog_summary_hourly WHERE bucket >= $1 AND bucket < $2`,
-		prevStart, since).Scan(&prevTotal)
+		`SELECT COALESCE(SUM(cnt), 0)::bigint FROM `+counts+` WHERE bucket >= $2 AND bucket < $1`,
+		since, prevStart).Scan(&prevTotal)
 	if err != nil {
 		return model.AppLogSummary{}, fmt.Errorf("prev total query: %w", err)
 	}
@@ -332,15 +333,15 @@ func (s *Store) GetAppLogSummary(ctx context.Context, rangeDur time.Duration) (m
 		summary.Trend = float64(summary.Total-prevTotal) / float64(prevTotal) * 100
 	}
 
-	// Get top services from the continuous aggregate.
+	// Get top services.
 	svcQuery := `SELECT service, SUM(cnt) AS cnt
-	             FROM applog_summary_hourly
+	             FROM ` + counts + `
 	             WHERE bucket >= $1
 	             GROUP BY service
 	             ORDER BY cnt DESC
-	             LIMIT $2`
+	             LIMIT $3`
 
-	svcRows, err := s.pool.Query(ctx, svcQuery, since, topSourcesLimit)
+	svcRows, err := s.pool.Query(ctx, svcQuery, since, prevStart, topSourcesLimit)
 	if err != nil {
 		return model.AppLogSummary{}, fmt.Errorf("top services query: %w", err)
 	}

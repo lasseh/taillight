@@ -209,6 +209,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- "Last 1h", "Last 24h" and the other ranges on Home, the hosts page and the summary digests cover the whole range. They used to start at the first full hour, so at 18:14 "last 1h" showed 14 minutes of events against a full previous hour, and a host whose events were older than that was missing from the 1h host list
 - After the database connection drops, the live feed and the notification rules also get rows that committed late with a lower ID than one already sent, and every missed row instead of the first 10,000. No row is sent twice
 - A browser that falls 512 events behind on a live stream is disconnected and resyncs, instead of silently missing lines. The per-event "dropped" warning is gone: an eviction logs one line, so a slow applog client no longer feeds the log it is reading when the API ships its own logs
 - An event whose row could not be loaded because of a database fault is retried for about 20 seconds before it is given up on. It used to be skipped at once, so it was never shown live or checked against notification rules. `taillight_event_fetch_failures_total` counts the rows given up on

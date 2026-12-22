@@ -266,9 +266,9 @@ func (s *Store) GetNetlogSeverityVolume(ctx context.Context, interval model.Volu
 }
 
 // GetNetlogSummary returns summary statistics for netlog events over the given range.
-// Uses netlog_summary_hourly continuous aggregate.
+// Uses netlog_summary_hourly for whole hours (see eventCounts).
 func (s *Store) GetNetlogSummary(ctx context.Context, rangeDur time.Duration) (model.SyslogSummary, error) {
-	return s.getSyslogSummary(ctx, "netlog_summary_hourly", rangeDur)
+	return s.getSyslogSummary(ctx, "netlog", rangeDur)
 }
 
 // GetNetlogDeviceSummary returns aggregated device information for the given hostname
