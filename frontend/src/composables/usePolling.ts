@@ -1,4 +1,5 @@
 import { onBeforeUnmount, ref } from 'vue'
+import { ApiError } from '@/lib/api'
 
 /**
  * usePolling repeatedly calls `fetcher` and re-schedules itself only while
@@ -50,6 +51,10 @@ export function usePolling<T>(
     } catch (e) {
       if (cancelled || id !== runId) return
       error.value = e
+      if (e instanceof ApiError && e.status === 404) {
+        active.value = false // it is gone, asking again does not help
+        return
+      }
       // Back off but keep polling so transient failures self-heal.
       timer = setTimeout(() => tick(id), intervalMs)
     }
