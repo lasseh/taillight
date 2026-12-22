@@ -131,9 +131,9 @@ func TestBuildEmailSubject(t *testing.T) {
 			name: "applog event",
 			tmpl: "",
 			payload: notification.Payload{
-				AppLogEvent: &model.AppLogEvent{Host: "api01", Level: "WARN"},
+				AppLogEvent: &model.AppLogEvent{Service: "billing", Host: "api01", Level: "WARN"},
 			},
-			expected: "[Taillight] api01 - WARN",
+			expected: "[Taillight] billing api01 - WARN",
 		},
 		{
 			name:     "no event",

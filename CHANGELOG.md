@@ -155,6 +155,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Changed
 
+- App log search matches parts of words in the message and the attrs, everywhere. History matched whole words while the live feed matched parts of words in the message only, so a hit could vanish on reload. A service or host name is no longer found by the search; use their filters. Migration 000031 drops the unused search index
 - **Upgrade note:** a number or duration in the config that does not parse now stops startup with an error naming the key. `netlog_days: 180d`, `0` or an empty value used to load as 1 day, which startup then applied as the delete policy, and `send_timeout: 10` meant 10 nanoseconds. Durations need a unit (`10s`), and retention is a whole number of days, 1 or more
 - When a feed has more than 10000 distinct hosts, programs, tags, services or components, the filter dropdowns and the analysis pickers list the 10000 most recently seen ones instead of the first 10000 in the alphabet. Migration 000030 adds the indexes
 - The meta list endpoints (hosts, programs, tags, services, components) and `GET /api/v1/analysis/hosts` and `/analysis/services` take a `search` parameter: a case-insensitive substring match over every cached value, exact match first, under the same 10000-value cap. The analysis host and service lists are now capped at 10000 too. Values with no event inside their feed's retention drop out of all these lists: the meta cache triggers record when each value last logged, at most once an hour (migration 000028), and the api prunes the caches hourly. Values cached before the upgrade count as seen at the migration, so they drop out one retention period later unless they log again
@@ -211,6 +212,8 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- Taillight's own metric charts count all growth between snapshots. The 1 h charts showed half the real rate, and a restart showed up as millions of events
+- Alerts for app logs name both the service and the host in Slack, email and ntfy. Slack and email left out the service, ntfy digests the host
 - Live feeds: scrolling up after returning to live no longer repeats the newest rows, rows trimmed from a busy feed can be scrolled back to, rows that arrive while a page loads are kept, and a feed that was off screen during a connection gap reloads when it is opened
 - Time filter: a side left empty stays open. It used to become today at 00:00, which could turn "from 10:00" into "00:00 to 10:00"
 - `taillight-shipper`: `min_level` takes effect, and an unknown value stops startup. Levels such as `err`, `crit` and pino's numbers keep their severity instead of arriving as INFO, numeric times are read, and a value the shipper cannot read is kept as an attribute

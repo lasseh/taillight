@@ -274,7 +274,7 @@ func buildEmailSubject(tmpl string, p notification.Payload) string {
 		return fmt.Sprintf("%s %s - %s", prefix, p.NetlogEvent.Hostname, strings.ToUpper(model.SeverityLabel(p.NetlogEvent.Severity)))
 	}
 	if p.AppLogEvent != nil {
-		return fmt.Sprintf("%s %s - %s", prefix, p.AppLogEvent.Host, p.AppLogEvent.Level)
+		return fmt.Sprintf("%s %s %s - %s", prefix, p.AppLogEvent.Service, p.AppLogEvent.Host, p.AppLogEvent.Level)
 	}
 	return prefix + " Notification"
 }
@@ -328,7 +328,7 @@ func buildEmailInitial(p notification.Payload) (summary, message string) {
 	}
 	if p.AppLogEvent != nil {
 		e := p.AppLogEvent
-		summary = fmt.Sprintf("%s - %s", e.Host, e.Level)
+		summary = fmt.Sprintf("%s %s - %s", e.Service, e.Host, e.Level)
 		message = e.Msg
 	}
 	if p.EventCount > 1 {
@@ -541,7 +541,7 @@ func buildEmailDigest(p notification.Payload) (summary, message string) {
 	}
 	if p.AppLogEvent != nil {
 		e := p.AppLogEvent
-		summary = fmt.Sprintf("%s - %s (digest)", e.Host, e.Level)
+		summary = fmt.Sprintf("%s %s - %s (digest)", e.Service, e.Host, e.Level)
 		message = e.Msg
 	}
 

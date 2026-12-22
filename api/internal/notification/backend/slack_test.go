@@ -54,6 +54,21 @@ func TestBuildSlackInitial_FitsSectionLimit(t *testing.T) {
 
 // TestBuildSlackInitial_ShortMessageUnchanged verifies a message that fits is
 // sent whole.
+// TestAppLogAlertsNameTheServiceAndHost covers the messages whose text is not
+// checked elsewhere.
+func TestAppLogAlertsNameTheServiceAndHost(t *testing.T) {
+	p := notification.Payload{AppLogEvent: &model.AppLogEvent{Service: "billing", Host: "api01", Level: "ERROR", Msg: "boom"}}
+	emailInitial, _ := buildEmailInitial(p)
+	emailDigest, _ := buildEmailDigest(p)
+	for name, got := range map[string]string{
+		"slack": buildSlackInitial(p), "slack digest": buildSlackDigest(p), "email": emailInitial, "email digest": emailDigest,
+	} {
+		if !strings.HasPrefix(got, "billing api01 - ERROR") {
+			t.Errorf("%s starts %.40q, want it to name the service and host", name, got)
+		}
+	}
+}
+
 func TestBuildSlackInitial_ShortMessageUnchanged(t *testing.T) {
 	p := notification.Payload{
 		EventCount:  1,

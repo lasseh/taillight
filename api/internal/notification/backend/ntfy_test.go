@@ -172,6 +172,7 @@ func TestBuildNtfyDigestApplog(t *testing.T) {
 		IsDigest: true,
 		AppLogEvent: &model.AppLogEvent{
 			Service: "my-api",
+			Host:    "api01",
 			Level:   "FATAL",
 			Msg:     "out of memory",
 		},
@@ -181,8 +182,8 @@ func TestBuildNtfyDigestApplog(t *testing.T) {
 
 	title, body := buildNtfyMessage(p)
 
-	if title != "[FATAL] my-api (digest)" {
-		t.Errorf("expected title %q, got %q", "[FATAL] my-api (digest)", title)
+	if want := "[FATAL] my-api api01 (digest)"; title != want {
+		t.Errorf("expected title %q, got %q", want, title)
 	}
 	if !strings.Contains(body, "30 seconds") {
 		t.Errorf("expected body to contain '30 seconds', got %q", body)

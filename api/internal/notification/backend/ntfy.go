@@ -235,7 +235,7 @@ func buildNtfyDigest(p notification.Payload) (title, body string) {
 	}
 	if p.AppLogEvent != nil {
 		e := p.AppLogEvent
-		title = fmt.Sprintf("[%s] %s (digest)", e.Level, e.Service)
+		title = fmt.Sprintf("[%s] %s %s (digest)", e.Level, e.Service, e.Host)
 		body = fmt.Sprintf("%d more events in the last %s\nLast: %s", p.EventCount, windowLabel, truncate(e.Msg, 500))
 	}
 	return title, body
