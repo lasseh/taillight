@@ -833,9 +833,8 @@ func (s *Store) knownMetaValues(ctx context.Context, cacheTable, column string, 
 }
 
 // ListAnalysisHostEntries returns hostname + last_seen rows for the analysis
-// picker: at most metaLimit hosts from the meta cache (every hostname that
-// has logged on the feed within its retention), narrowed by search as
-// metaSearch describes. last_seen comes from a LEFT JOIN against the hourly
+// picker: the hosts metaPick selects from the meta cache (every hostname that
+// has logged on the feed within its retention). last_seen comes from a LEFT JOIN against the hourly
 // continuous aggregate so a host appears even when it has no recent activity
 // (LastSeen is nil in that case).
 func (s *Store) ListAnalysisHostEntries(ctx context.Context, feed, search string) ([]model.AnalysisHostEntry, error) {
@@ -848,20 +847,17 @@ func (s *Store) ListAnalysisHostEntries(ctx context.Context, feed, search string
 	default:
 		return nil, nil
 	}
-	where, order, args := metaSearch("mc.value", search, nil)
-	args = append(args, metaLimit)
-	//nolint:gosec // table names are hardcoded literals; where and order hold only placeholders.
+	from, order, args := metaPick(cacheTable, "hostname", search)
+	//nolint:gosec // table names are hardcoded literals; from and order hold only placeholders.
 	query := fmt.Sprintf(`
 		SELECT mc.value AS hostname, ls.last_seen
-		FROM %s mc
+		FROM %s
 		LEFT JOIN (
 			SELECT hostname, MAX(bucket) AS last_seen
 			FROM %s
 			GROUP BY hostname
 		) ls ON ls.hostname = mc.value
-		WHERE mc.column_name = 'hostname'%s
-		ORDER BY %s
-		LIMIT $%d`, cacheTable, analysisAggregateSource(feed), where, order, len(args))
+		ORDER BY %s`, from, analysisAggregateSource(feed), order)
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {

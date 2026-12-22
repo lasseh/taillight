@@ -2776,9 +2776,9 @@ components:
         type: string
         maxLength: 500
       description: |
-        Case-insensitive substring of the listed values. The list holds at
-        most 10000 values in value order, with or without it; with it, only
-        the values containing the text, and an exact match first. A value
+        Case-insensitive substring of the listed values. Without it the list
+        holds the 10000 most recently seen values, in value order. With it,
+        at most 10000 values containing the text, an exact match first. A value
         the default list leaves out is reachable this way. Values with no
         event inside the feed's retention drop out of the list.
 

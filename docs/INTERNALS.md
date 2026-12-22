@@ -610,6 +610,8 @@ var allowedMetaColumns = map[string]struct{}{
 }
 ```
 
+A list holds at most 10,000 values: the most recently seen ones, returned in alphabetical order. `last_seen_at` is refreshed at most once an hour per value, so a device that keeps logging is back in the list within about an hour of a burst of new names. A `search` looks through every cached value instead.
+
 ### Batch queries for summaries
 
 Device summary endpoints send 4 queries in one `SendBatch` round-trip (last-seen, severity/level breakdown, top normalized messages via `msg_pattern`, recent critical logs). The hosts overview (`host_store.go`) sends 5 (severity counts, previous-period totals, hourly sparkline, top error patterns, last-seen).
