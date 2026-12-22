@@ -631,7 +631,7 @@ onUnmounted(() => {
             />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="rsMessagesTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="rsMessagesTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>
@@ -674,7 +674,7 @@ onUnmounted(() => {
             <VisLine :x="lineX" :y="lineY" :color="accentColors[2]" :curveType="'monotoneX'" />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="rsQueueTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="rsQueueTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>
@@ -881,7 +881,7 @@ onUnmounted(() => {
             />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="tlEventsTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="tlEventsTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>
@@ -938,7 +938,7 @@ onUnmounted(() => {
             />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="tlSseTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="tlSseTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>
@@ -989,7 +989,7 @@ onUnmounted(() => {
             <VisLine :x="tlPoolX" :y="tlTotalY" :color="accentColors[2]" :curveType="'monotoneX'" />
             <VisAxis type="x" :tickFormat="xTickFormat" :gridLine="false" :tickLine="false" />
             <VisAxis type="y" :gridLine="true" :tickLine="false" />
-            <VisCrosshair :template="tlPoolTooltip" />
+            <VisCrosshair :follow-touch-move="false" :template="tlPoolTooltip" />
             <VisTooltip />
           </VisXYContainer>
         </div>

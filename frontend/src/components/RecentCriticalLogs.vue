@@ -72,8 +72,7 @@ const chronological = computed(() => [...props.events].reverse())
               v-if="showFeed && event._feed && feedBadge[event._feed]"
               :class="feedBadge[event._feed]!.cls"
               class="mr-1 font-bold"
-              >{{ feedBadge[event._feed]!.label }}</span
-            >{{ event.hostname }}
+              >{{ feedBadge[event._feed]!.label }}</span>{{ event.hostname }}
           </div>
           <div
             class="min-w-0 truncate text-xs leading-snug"
