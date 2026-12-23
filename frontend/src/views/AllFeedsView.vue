@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onActivated } from 'vue'
+import { computed, onActivated } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useNetlogEventStore } from '@/stores/netlog-events'
 import { useSrvlogEventStore } from '@/stores/srvlog-events'
@@ -8,6 +8,7 @@ import { useNetlogFilterStore } from '@/stores/netlog-filters'
 import { useSrvlogFilterStore } from '@/stores/srvlog-filters'
 import { useAppLogFilterStore } from '@/stores/applog-filters'
 import { useScrollStore } from '@/stores/scroll'
+import { useColumnVisibility } from '@/composables/useColumnVisibility'
 import NetlogTable from '@/components/NetlogTable.vue'
 import SrvlogTable from '@/components/SrvlogTable.vue'
 import AppLogTable from '@/components/AppLogTable.vue'
@@ -24,6 +25,7 @@ const feeds = [
     table: NetlogTable,
     events: useNetlogEventStore(),
     filters: useNetlogFilterStore(),
+    shown: useColumnVisibility('feeds', 'netlog'),
   },
   {
     name: 'srvlog',
@@ -31,6 +33,7 @@ const feeds = [
     table: SrvlogTable,
     events: useSrvlogEventStore(),
     filters: useSrvlogFilterStore(),
+    shown: useColumnVisibility('feeds', 'srvlog'),
   },
   {
     name: 'applog',
@@ -38,8 +41,20 @@ const feeds = [
     table: AppLogTable,
     events: useAppLogEventStore(),
     filters: useAppLogFilterStore(),
+    shown: useColumnVisibility('feeds', 'applog'),
   },
 ]
+
+const shownFeeds = computed(() => feeds.filter((feed) => feed.shown.visible.value))
+
+function resetLayout() {
+  for (const feed of feeds) {
+    const scrolledUp = feed.shown.visible.value && !scroll.isPinned(feed.name)
+    feed.shown.show()
+    // The panes change height, which leaves the newest rows below the edge.
+    if (!scrolledUp) scroll.triggerJump(feed.name)
+  }
+}
 
 onActivated(() => {
   for (const feed of feeds) {
@@ -50,7 +65,21 @@ onActivated(() => {
 
 <template>
   <div class="bg-t-bg-dark flex min-h-0 flex-1 flex-col">
-    <section v-for="feed in feeds" :key="feed.name" class="flex min-h-0 flex-1 flex-col">
+    <div
+      v-if="shownFeeds.length === 0"
+      class="text-t-fg-dark flex flex-1 flex-col items-center justify-center gap-2 text-sm"
+    >
+      <span>All feeds are removed.</span>
+      <button class="text-t-teal hover:underline" @click="resetLayout()">Reset layout</button>
+    </div>
+    <!-- Removed feeds stay mounted: a table only wires up Escape and its scroll
+         position when the whole page is activated. -->
+    <section
+      v-for="feed in feeds"
+      v-show="feed.shown.visible.value"
+      :key="feed.name"
+      class="flex min-h-0 flex-1 flex-col"
+    >
       <!-- Same divider as the dashboard sections: feed badge, then a line. -->
       <h2
         class="flex items-center gap-2 px-4 py-1.5 text-sm font-semibold uppercase tracking-wider"
@@ -85,6 +114,21 @@ onActivated(() => {
           @click="scroll.triggerJump(feed.name)"
         >
           {{ scroll.getNewEventCount(feed.name) }} new &darr;
+        </button>
+        <button
+          v-if="feed === shownFeeds[0] && shownFeeds.length < feeds.length"
+          class="text-t-teal text-xs font-normal normal-case tracking-normal hover:underline"
+          @click="resetLayout()"
+        >
+          reset layout
+        </button>
+        <button
+          class="text-t-fg-dark hover:text-t-red px-1 text-xl leading-none transition-colors"
+          :aria-label="`Remove ${feed.name} from this page`"
+          :title="`Remove ${feed.name} from this page`"
+          @click="feed.shown.hide()"
+        >
+          &times;
         </button>
       </h2>
       <component :is="feed.table" />
