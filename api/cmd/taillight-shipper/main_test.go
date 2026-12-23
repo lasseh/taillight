@@ -24,6 +24,23 @@ import (
 	"github.com/lasseh/taillight/pkg/logshipper"
 )
 
+func TestVersionFlagNeedsNoConfig(t *testing.T) {
+	var out bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetArgs([]string{"--version"})
+	t.Cleanup(func() {
+		rootCmd.SetOut(nil)
+		rootCmd.SetArgs(nil)
+	})
+
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("--version without -c: %v", err)
+	}
+	if got := out.String(); !strings.Contains(got, Version) {
+		t.Errorf("output %q does not contain version %q", got, Version)
+	}
+}
+
 func TestNewHandlers_ShutsDownEarlierHandlersOnError(t *testing.T) {
 	var created []*logshipper.Handler
 	orig := newShipper
