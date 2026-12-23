@@ -81,9 +81,9 @@ async function handleLogout() {
 // --- Nav data. Each entry (label, icon, action, visibility) is authored once
 // and rendered by both the desktop and mobile menus.
 
-/** DASHBOARD/NETLOG/SRVLOG/APPLOG strip. Feature flags are resolved before mount. */
+/** DASHBOARD/NETLOG/SRVLOG/APPLOG/FEEDS strip. Feature flags are resolved before mount. */
 interface FeedLink {
-  id: 'home' | 'netlog' | 'srvlog' | 'applog'
+  id: 'home' | 'netlog' | 'srvlog' | 'applog' | 'feeds'
   label: string
   title: string
   to?: string
@@ -121,6 +121,14 @@ const navLinks: FeedLink[] = [
     activeClass: 'bg-t-bg-highlight text-t-magenta',
     inactiveClass: 'text-t-magenta/50 hover:text-t-magenta',
   },
+  {
+    id: 'feeds',
+    label: 'FEEDS',
+    title: 'All feeds (5)',
+    to: '/feeds',
+    activeClass: 'bg-t-bg-highlight text-t-orange',
+    inactiveClass: 'text-t-orange/50 hover:text-t-orange',
+  },
 ]
 
 function isFeedActive(id: FeedLink['id']): boolean {
@@ -130,7 +138,7 @@ function isFeedActive(id: FeedLink['id']): boolean {
 
 function onFeedClick(link: FeedLink, mobile = false) {
   if (mobile) closeMobileMenu()
-  if (link.id !== 'home') navigateToLog(link.id)
+  if (link.id !== 'home' && link.id !== 'feeds') navigateToLog(link.id)
 }
 
 /** Settings-menu entries, grouped into the menus' bordered sections. */

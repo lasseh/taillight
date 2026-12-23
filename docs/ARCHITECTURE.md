@@ -596,6 +596,7 @@ The frontend is a Vue 3 Single Page Application built with TypeScript, Vite, and
 | `/applog` | `AppLogListView` | Filterable applog event list with SSE |
 | `/applog/device/:hostname` | `AppLogDeviceView` | Per-host applog summary |
 | `/applog/:id` | `AppLogView` | Single applog detail |
+| `/feeds` | `AllFeedsView` | Netlog, srvlog and applog stacked on one page with SSE |
 | `/notifications` | `NotificationsView` | Channel/rule/summary management, delivery log |
 | `/analysis` | `AnalysisView` | AI report list + create panel (only when analysis is enabled) |
 | `/analysis/reports/:slug` | `AnalysisReportView` | Report detail with print/PDF export |

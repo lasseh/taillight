@@ -13,7 +13,7 @@ import NetlogTable from '@/components/NetlogTable.vue'
 import SrvlogTable from '@/components/SrvlogTable.vue'
 import AppLogTable from '@/components/AppLogTable.vue'
 
-// Mock: all three feeds stacked on one page, for a vertical monitor.
+// All three feeds stacked on one page, for a vertical monitor.
 defineOptions({ name: 'AllFeedsView' })
 
 const scroll = useScrollStore()
