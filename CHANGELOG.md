@@ -153,6 +153,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Changed
 
+- Python SDK: needs Python 3.10 or newer. Python 3.9 no longer gets security fixes, and GitHub's current runners don't have it
 - Escape closes every dialog, as it did for analysis schedules only
 - The sign-in card no longer shows the "Sign in to your account" line under `[Taillight]`
 - Production deploys release tags instead of `main` (ADR-0007). `make release` now runs only on a clean `main` that matches `origin/main`, runs `make lint` as well as `make test`, and refuses a version that `frontend/package.json` and the OpenAPI `info.version` don't carry. The release workflow runs the full CI on the tagged commit before it builds anything. Local builds take their version from the last `v*` tag only, so they no longer report the Python SDK's `py-v0.1.0`, and `taillight-shipper --version` prints the build version

@@ -32,7 +32,7 @@ behavior.
 pip install taillight-sdk
 ```
 
-- **Python 3.9+**
+- **Python 3.10+**
 - **No external dependencies** (stdlib only)
 
 ## Quick start
