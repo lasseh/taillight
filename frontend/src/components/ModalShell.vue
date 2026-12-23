@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 
 // The frame shared by the admin forms: dimmed page, title bar, scrolling body
 // and a footer with save and cancel, unless the footer slot replaces those.
-defineProps<{
+const props = defineProps<{
   open: boolean
   title: string
   saving?: boolean
@@ -19,6 +19,20 @@ useFocusTrap(modalEl)
 // A drag that starts in the form, such as selecting text, and ends outside it
 // also clicks the overlay. Close only on a click that began there.
 const pressedOutside = ref(false)
+
+// On window, because a click on plain text in the form moves focus out of it.
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') emit('close')
+}
+watch(
+  () => props.open,
+  (open, _old, onCleanup) => {
+    if (!open) return
+    window.addEventListener('keydown', onKeydown)
+    onCleanup(() => window.removeEventListener('keydown', onKeydown))
+  },
+  { immediate: true },
+)
 </script>
 
 <template>

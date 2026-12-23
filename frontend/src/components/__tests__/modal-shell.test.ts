@@ -27,4 +27,23 @@ describe('ModalShell', () => {
     expect(wrapper.emitted('close')).toHaveLength(1)
     wrapper.unmount()
   })
+
+  it('closes on Escape, wherever the focus is, only while open', async () => {
+    const onClose = vi.fn()
+    const wrapper = mount(ModalShell, { props: { open: true, title: 'Add Rule', onClose } })
+    const press = (key: string) =>
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+
+    press('a')
+    expect(onClose).not.toHaveBeenCalled()
+    press('Escape')
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ open: false })
+    press('Escape')
+    await wrapper.setProps({ open: true })
+    wrapper.unmount()
+    press('Escape')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })

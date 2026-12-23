@@ -156,6 +156,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Changed
 
+- Escape closes every dialog, as it did for analysis schedules only
 - Home dashboard: asks the database for much less. Heatmaps refresh every 5 minutes instead of every 30 seconds, and three queries whose results were never shown are gone
 - App log search matches parts of words in the message and the attrs, everywhere. History matched whole words while the live feed matched parts of words in the message only, so a hit could vanish on reload. A service or host name is no longer found by the search; use their filters. Migration 000031 drops the unused search index
 - **Upgrade note:** a number or duration in the config that does not parse now stops startup with an error naming the key. `netlog_days: 180d`, `0` or an empty value used to load as 1 day, which startup then applied as the delete policy, and `send_timeout: 10` meant 10 nanoseconds. Durations need a unit (`10s`), and retention is a whole number of days, 1 or more
