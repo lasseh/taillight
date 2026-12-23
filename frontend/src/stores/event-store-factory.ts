@@ -123,6 +123,9 @@ export function createEventStore<TEvent extends FeedEvent>(config: EventStoreCon
     const filterStore = config.useFilterStore()
     const scrollStore = useScrollStore()
 
+    // The combined page shows every feed.
+    const onScreen = () => route.name === config.routeName || route.name === 'feeds'
+
     // Wrap the Pinia-unwrapped activeFilters in a computed for reactivity.
     const activeFilters = computed(() => filterStore.activeFilters)
 
@@ -409,7 +412,7 @@ export function createEventStore<TEvent extends FeedEvent>(config: EventStoreCon
     const _stopFilterWatch = watch(
       [activeFilters, showMuted],
       () => {
-        if (route.name === config.routeName) {
+        if (onScreen()) {
           enter()
         }
       },
@@ -432,7 +435,7 @@ export function createEventStore<TEvent extends FeedEvent>(config: EventStoreCon
           _droppedWhileDetached = true
           return
         }
-        if (route.name === config.routeName) enter()
+        if (onScreen()) enter()
         else reset()
       },
     )

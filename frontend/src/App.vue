@@ -67,10 +67,12 @@ const netlogStream = useNetlogStream()
 const applogStream = useAppLogStream()
 const { notifySrvlog, notifyNetlog, notifyApplog } = useNotifications()
 
-// On a feed only its own stream counts. Elsewhere any stream shows that the
-// server is there.
+// On a feed only its own stream counts, and the combined page needs all three.
+// Elsewhere any stream shows that the server is there.
 const streams = { srvlog: srvlogStream, netlog: netlogStream, applog: applogStream }
 const streamConnected = computed(() => {
+  if (route.name === 'feeds')
+    return Object.values(streams).every((stream) => stream.connected.value)
   const current = streams[route.name as keyof typeof streams]
   return current
     ? current.connected.value
@@ -243,7 +245,7 @@ onErrorCaptured((err) => {
     <ConnectionBanner :connected="streamConnected" />
     <main class="flex min-h-0 flex-1 flex-col">
       <router-view v-slot="{ Component }">
-        <KeepAlive include="NetlogListView,SrvlogListView,AppLogListView">
+        <KeepAlive include="NetlogListView,SrvlogListView,AppLogListView,AllFeedsView">
           <component :is="Component" />
         </KeepAlive>
       </router-view>

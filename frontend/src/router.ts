@@ -11,6 +11,12 @@ const router = createRouter({
       name: 'home',
       component: () => import('@/views/HomeView.vue'),
     },
+    // Netlog, srvlog and applog stacked on one page
+    {
+      path: '/feeds',
+      name: 'feeds',
+      component: () => import('@/views/AllFeedsView.vue'),
+    },
     // Netlog routes
     {
       path: '/netlog',

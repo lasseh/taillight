@@ -381,6 +381,19 @@ describe('createEventStore', () => {
     expect(store.events).toEqual([])
   })
 
+  it('a stream gap on the combined page refetches the feed instead of emptying it', async () => {
+    const { useStore, reconnectAfterGap } = makeStore(fakeServer(300).fetchEvents)
+    const store = useStore()
+
+    await store.enter()
+    route.name = 'feeds'
+    reconnectAfterGap.value++
+    await flushPromises()
+    route.name = 'srvlog'
+
+    expect(store.events).toHaveLength(100)
+  })
+
   it('a stream gap while pinned refetches at once', async () => {
     const fetchEvents = vi.fn(() => Promise.resolve({ data: [] as TestEvent[], has_more: false }))
     const { useStore, reconnectAfterGap } = makeStore(fetchEvents)

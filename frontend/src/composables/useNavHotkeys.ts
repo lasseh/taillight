@@ -1,11 +1,12 @@
 import router from '@/router'
 
-// Number keys map to the four main pages: 1=Dashboard, 2=Netlog, 3=Srvlog, 4=Applog.
+// Number keys map to the main pages, in the order of the header links.
 const NAV_HOTKEYS: Record<string, string> = {
   '1': 'home',
   '2': 'netlog',
   '3': 'srvlog',
   '4': 'applog',
+  '5': 'feeds',
 }
 
 function isTextInput(el: Element | null): boolean {

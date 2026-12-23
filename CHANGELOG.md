@@ -20,6 +20,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Added
 
+- Feeds page (`/feeds`, header link or `5`) with netlog, srvlog and applog stacked and live, for a vertical monitor. Each feed can be removed from the page, which the browser remembers, and "reset layout" brings them all back
 - Feeds: filters set by a link, such as one severity from a dashboard card, show as a chip in the filter bar and can be removed there
 - Go shipper library: `Config.BlockWhenFull` makes a log call wait for room in the buffer instead of dropping the entry
 

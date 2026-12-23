@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// One entry in AppHeader's DASHBOARD/NETLOG/SRVLOG/APPLOG strip. Renders a
-// router-link when `to` is set (dashboard) and a button otherwise (log feeds,
+// One entry in AppHeader's DASHBOARD/NETLOG/SRVLOG/APPLOG/FEEDS strip. Renders a
+// router-link when `to` is set (dashboard, all feeds) and a button otherwise (log feeds,
 // which scroll-to-bottom via the click handler). Desktop passes `title` for
 // the keyboard-shortcut hint; mobile uses taller padding.
 defineProps<{
