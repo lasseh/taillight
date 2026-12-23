@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Python SDK for shipping logs to Taillight"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "Lasse Haugen" }]
 keywords = ["logging", "log-shipping", "taillight", "observability"]
 classifiers = [
@@ -16,7 +16,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -36,4 +35,4 @@ Issues = "https://github.com/lasseh/taillight/issues"
 packages = ["src/taillight_sdk"]
 
 [tool.ruff]
-target-version = "py39"
+target-version = "py310"
