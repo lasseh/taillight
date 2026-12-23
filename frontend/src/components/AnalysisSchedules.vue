@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api, ApiError } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import ModalShell from '@/components/ModalShell.vue'
@@ -38,22 +38,6 @@ const formNotifyChannelIds = ref<number[]>([])
 // Email notification channels available as report recipients. Only email-type
 // channels render an analysis report, so the picker is restricted to them.
 const emailChannels = ref<NotificationChannel[]>([])
-
-// Bind Escape only while the modal is open so other Escape handlers (filter
-// bars etc.) aren't shadowed when the page is idle.
-function handleEscape(e: KeyboardEvent) {
-  if (e.key === 'Escape') closeModal()
-}
-watch(showModal, (open) => {
-  if (open) {
-    window.addEventListener('keydown', handleEscape)
-  } else {
-    window.removeEventListener('keydown', handleEscape)
-  }
-})
-// Ensure the window listener is torn down if the component unmounts while the
-// modal is still open (AnalysisView is not KeepAlive-cached, so this fires).
-onUnmounted(() => window.removeEventListener('keydown', handleEscape))
 
 const confirmDelete = ref<number | null>(null)
 const deleteError = ref('')
