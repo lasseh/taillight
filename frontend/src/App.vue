@@ -243,7 +243,7 @@ onErrorCaptured((err) => {
     <ConnectionBanner :connected="streamConnected" />
     <main class="flex min-h-0 flex-1 flex-col">
       <router-view v-slot="{ Component }">
-        <KeepAlive include="NetlogListView,SrvlogListView,AppLogListView">
+        <KeepAlive include="NetlogListView,SrvlogListView,AppLogListView,AllFeedsView">
           <component :is="Component" />
         </KeepAlive>
       </router-view>
