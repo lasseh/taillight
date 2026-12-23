@@ -59,9 +59,14 @@ psql: ## Connect to the database via psql
 	docker compose exec postgres psql -U taillight -d taillight
 
 ##@ Release
-release: ## Cut a release (prompts for vX.Y.Z; tests, tags, pushes — CI builds binaries, release, and image)
+release: ## Cut a release from main (prompts for vX.Y.Z; checks, tests, lints, tags, pushes — CI builds binaries, release, and image)
 	@if [ -n "$$(git status --porcelain)" ]; then echo "error: working tree not clean — commit or stash first"; exit 1; fi
 	@branch=$$(git rev-parse --abbrev-ref HEAD); \
+	if [ "$$branch" != "main" ]; then echo "error: releases are cut from main, not $$branch"; exit 1; fi; \
+	git fetch -q $(RELEASE_REMOTE) main || exit 1; \
+	if [ "$$(git rev-parse HEAD)" != "$$(git rev-parse $(RELEASE_REMOTE)/main)" ]; then \
+		echo "error: main is not at $(RELEASE_REMOTE)/main — push or pull first"; exit 1; \
+	fi; \
 	last=$$(git tag -l 'v*' --sort=-v:refname | head -n1); \
 	echo "Branch:       $$branch"; \
 	echo "Last release: $${last:-<none>}"; \
@@ -75,8 +80,16 @@ release: ## Cut a release (prompts for vX.Y.Z; tests, tags, pushes — CI builds
 	if ! grep -q "^## \[$$version\]" CHANGELOG.md; then \
 		echo "error: CHANGELOG.md has no '## [$$version]' section — move the [Unreleased] entries first"; exit 1; \
 	fi; \
-	echo "==> running tests"; \
+	num=$${version#v}; \
+	if ! grep -q "^  \"version\": \"$$num\"," frontend/package.json; then \
+		echo "error: frontend/package.json version is not $$num"; exit 1; \
+	fi; \
+	if ! grep -q "^  version: \"$$num\"$$" api/docs/openapi.yml; then \
+		echo "error: api/docs/openapi.yml info.version is not $$num"; exit 1; \
+	fi; \
+	echo "==> running tests and linters"; \
 	$(MAKE) test || exit 1; \
+	$(MAKE) lint || exit 1; \
 	echo "==> tagging $$version and pushing to $(RELEASE_REMOTE)"; \
 	git tag -a "$$version" -m "Release $$version" || exit 1; \
 	git push $(RELEASE_REMOTE) "$$version" || exit 1; \

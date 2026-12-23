@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # release.yml runs this on the tagged commit before it builds anything.
+  workflow_call:
 
 permissions:
   contents: read

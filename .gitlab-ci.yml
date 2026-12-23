@@ -2,8 +2,8 @@
 # integration and frontend gates. Keep the two files in sync.
 #
 # Not mirrored: release.yml (tag → binaries → release → image) and the Python
-# SDK workflows. Those need GitLab-specific machinery (release-cli, package
-# registry, kaniko/DinD) and are a separate piece of work.
+# SDK workflows. Releases are cut on GitHub only (docs/adr/0007), so this
+# mirror runs branch pipelines and no release job.
 
 stages:
   - test

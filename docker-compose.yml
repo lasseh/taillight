@@ -49,8 +49,8 @@ services:
       dockerfile: api/Dockerfile
       args:
         # Reported by `taillight version` and as the OTLP service.version.
-        # Set it to the commit being built, e.g.
-        # TAILLIGHT_VERSION=$(git rev-parse --short HEAD).
+        # Set it to what is being built, e.g.
+        # TAILLIGHT_VERSION=$(git describe --tags --match 'v*' --always).
         VERSION: ${TAILLIGHT_VERSION:-dev}
     hostname: taillight-api
     logging:

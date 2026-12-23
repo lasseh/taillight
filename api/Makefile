@@ -1,7 +1,8 @@
 BINARY_NAME ?= taillight
 GO ?= go
 GOFLAGS ?=
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+# --match: py-v* and pkg/logshipper/v* tag other release channels.
+VERSION ?= $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS := -ldflags="-X main.Version=$(VERSION)"
 
 # Detect gotestsum
@@ -26,7 +27,7 @@ build-linux: ## Build linux binary
 	GOOS=linux GOARCH=amd64 $(GO) build $(GOFLAGS) $(LDFLAGS) -o $(BINARY_NAME)-linux-amd64 ./cmd/taillight
 
 build-shipper: ## Build taillight-shipper tool
-	GOOS=linux GOARCH=amd64 $(GO) build $(GOFLAGS) -o taillight-shipper ./cmd/taillight-shipper
+	GOOS=linux GOARCH=amd64 $(GO) build $(GOFLAGS) $(LDFLAGS) -o taillight-shipper ./cmd/taillight-shipper
 
 ##@ Quality
 # pkg/logshipper is its own Go module, so ./... from here does not reach it.

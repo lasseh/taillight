@@ -25,6 +25,9 @@ import (
 	"github.com/lasseh/taillight/pkg/logshipper"
 )
 
+// Version is set at build time via ldflags.
+var Version = "dev"
+
 var (
 	configPath string
 	tee        bool
@@ -33,6 +36,7 @@ var (
 var rootCmd = &cobra.Command{
 	Use:          "taillight-shipper",
 	Short:        "Ship log lines from stdin and/or log files to a taillight endpoint",
+	Version:      Version,
 	SilenceUsage: true,
 	RunE:         run,
 }
