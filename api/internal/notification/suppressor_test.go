@@ -287,6 +287,22 @@ func TestSuppressor_GlobalFingerprintCeiling(t *testing.T) {
 	}
 }
 
+// TestTrimForDigest_KeepsCause: the digest shows why the last event failed, so
+// that one attribute survives the trim.
+func TestTrimForDigest_KeepsCause(t *testing.T) {
+	long := strings.Repeat("x", maxRetainedMsgBytes+100)
+	got := trimForDigest(Payload{AppLogEvent: &model.AppLogEvent{
+		Msg:   "commit failed",
+		Attrs: []byte(`{"big":"` + long + `","err":"` + long + `"}`),
+	}}).AppLogEvent
+	if got.Cause() != long[:maxRetainedMsgBytes] {
+		t.Errorf("cause has %d bytes, want %d", len(got.Cause()), maxRetainedMsgBytes)
+	}
+	if strings.Contains(string(got.Attrs), "big") || !got.AttrsTruncated {
+		t.Errorf("other attributes were kept, or AttrsTruncated is not set")
+	}
+}
+
 // TestSuppressor_DigestPayloadTrimmed verifies the retained representative
 // event is trimmed (message capped, large side fields dropped) while the
 // initial alert and the caller's event keep the full payload.

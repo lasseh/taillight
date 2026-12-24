@@ -1,6 +1,7 @@
 package notification
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -278,10 +279,10 @@ func fingerprintKey(ruleID int64, groupKey string) string {
 // trimForDigest returns a copy of payload reduced to what the digest path
 // renders. Every event kind can carry a 64KB message, applog events also up
 // to 64KB of Attrs, and syslog events a raw copy of the message plus
-// structured data. No notification backend renders those side fields, and
-// formatters display only a slice of the message, so the retained copy drops
-// them and caps the message at maxRetainedMsgBytes. The event is copied — the
-// caller's payload is never mutated.
+// structured data. Of those side fields the backends render only an applog
+// event's cause, and formatters display only a slice of the message, so the
+// retained copy keeps just these two, each capped at maxRetainedMsgBytes. The
+// event is copied — the caller's payload is never mutated.
 func trimForDigest(payload Payload) Payload {
 	if ev := payload.SrvlogEvent; ev != nil {
 		trimmed := *ev
@@ -303,6 +304,9 @@ func trimForDigest(payload Payload) Payload {
 	}
 	trimmed := ev.WithAttrsPreview(0)
 	trimmed.Msg = trimRetained(trimmed.Msg)
+	if cause := ev.Cause(); cause != "" {
+		trimmed.Attrs, _ = json.Marshal(map[string]string{"err": trimRetained(cause)})
+	}
 	payload.AppLogEvent = &trimmed
 	return payload
 }

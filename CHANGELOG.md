@@ -16,6 +16,10 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
      Leave out refactors, tests and CI. When cutting a release, move the
      entries under a new "## [vX.Y.Z] - YYYY-MM-DD" heading. -->
 
+### Changed
+
+- ntfy messages for application logs now show the error behind the event, from its `err` or `error` attribute.
+
 ## [v0.2.0] - 2026-12-24
 
 The first tagged release. New since 0.1.0: the netlog feed, AI analysis reports, mute rules, LDAP and OIDC login, the hosts and feeds pages, scheduled digests and CSV export. Each release now comes with binaries for `taillight` and `taillight-shipper` and a Docker image.

@@ -140,6 +140,32 @@ func TestBuildNtfyInitialApplog(t *testing.T) {
 	}
 }
 
+func TestBuildNtfyApplogCause(t *testing.T) {
+	tests := []struct {
+		name, attrs, want string
+	}{
+		{"err", `{"domain":"example.com","err":"begin: connection refused"}`, "commit failed\nbegin: connection refused"},
+		{"error", `{"error":"timeout"}`, "commit failed\ntimeout"},
+		{"no cause", `{"domain":"example.com"}`, "commit failed"},
+		{"not a string", `{"err":{"code":5}}`, "commit failed"},
+		{"already in the message", `{"err":"failed"}`, "commit failed"},
+		{"no attrs", ``, "commit failed"},
+		{"attrs null", `null`, "commit failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := notification.Payload{AppLogEvent: &model.AppLogEvent{Msg: "commit failed", Attrs: []byte(tt.attrs)}}
+			if _, body := buildNtfyMessage(p); body != tt.want {
+				t.Errorf("initial: got %q, want %q", body, tt.want)
+			}
+			p.IsDigest, p.EventCount, p.Window = true, 2, 5*time.Minute
+			if _, body := buildNtfyMessage(p); body != "2 more events in the last 5 minutes\nLast: "+tt.want {
+				t.Errorf("digest: got %q, want it to end in %q", body, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildNtfyDigestSrvlog(t *testing.T) {
 	p := notification.Payload{
 		Kind:     notification.EventKindSrvlog,

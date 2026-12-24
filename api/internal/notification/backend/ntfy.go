@@ -210,7 +210,7 @@ func buildNtfyInitial(p notification.Payload) (title, body string) {
 		if p.EventCount > 1 {
 			title += fmt.Sprintf(" (%d events)", p.EventCount)
 		}
-		body = truncate(e.Msg, 2900)
+		body = applogText(e, 2900)
 	}
 	return title, body
 }
@@ -236,9 +236,19 @@ func buildNtfyDigest(p notification.Payload) (title, body string) {
 	if p.AppLogEvent != nil {
 		e := p.AppLogEvent
 		title = fmt.Sprintf("[%s] %s %s (digest)", e.Level, e.Service, e.Host)
-		body = fmt.Sprintf("%d more events in the last %s\nLast: %s", p.EventCount, windowLabel, truncate(e.Msg, 500))
+		body = fmt.Sprintf("%d more events in the last %s\nLast: %s", p.EventCount, windowLabel, applogText(e, 500))
 	}
 	return title, body
+}
+
+// applogText returns the message, and on the next line why it was logged unless
+// the message says so already.
+func applogText(e *model.AppLogEvent, maxLen int) string {
+	text := truncate(e.Msg, maxLen)
+	if cause := e.Cause(); cause != "" && !strings.Contains(e.Msg, cause) {
+		text += "\n" + truncate(cause, 500)
+	}
+	return text
 }
 
 // ntfyPriority maps event severity to ntfy priority (1-5).

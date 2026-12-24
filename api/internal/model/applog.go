@@ -50,6 +50,21 @@ func (e AppLogEvent) WithAttrsPreview(maxBytes int) AppLogEvent {
 	return e
 }
 
+// Cause returns the error an event was logged with: its "err" or "error"
+// attribute when that is a string, otherwise "".
+func (e AppLogEvent) Cause() string {
+	var attrs map[string]any
+	if json.Unmarshal(e.Attrs, &attrs) != nil {
+		return ""
+	}
+	for _, key := range []string{"err", "error"} {
+		if s, ok := attrs[key].(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 // ValidAppLogLevels is the set of canonical log levels and their ranks.
 var ValidAppLogLevels = map[string]int{
 	"DEBUG": 0,
