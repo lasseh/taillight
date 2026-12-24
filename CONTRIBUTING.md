@@ -91,9 +91,11 @@ Releases are semver tags (`vX.Y.Z`) cut on GitHub; CI builds all artifacts on
 tag push, and production deploys the tag (see `docs/adr/0007`).
 
 1. On `main`, move the `[Unreleased]` entries in `CHANGELOG.md` under a new
-   `## [vX.Y.Z] - YYYY-MM-DD` heading, name any migrations the release adds,
-   and set `X.Y.Z` as the `version` in `frontend/package.json` and
-   `info.version` in `api/docs/openapi.yml`. Commit and push.
+   `## [vX.Y.Z] - YYYY-MM-DD` heading. Name any migrations the release adds,
+   and anything people have to do, under `### Upgrading`, and update the links
+   at the bottom of the file. Set `X.Y.Z` as the `version` in
+   `frontend/package.json` and `info.version` in `api/docs/openapi.yml`.
+   Commit and push.
 2. Run `make release` from the repo root. It checks that you're on a clean
    `main` matching `origin/main`, the CHANGELOG section, and both version
    fields, runs `make test` and `make lint`, then tags `vX.Y.Z` and pushes
