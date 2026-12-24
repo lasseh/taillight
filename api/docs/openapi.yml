@@ -42,7 +42,7 @@ info:
     user, or the client IP when the request is anonymous. A request over
     that waits up to 8 s for a slot, then gets `429 too_many_requests`;
     retry after `Retry-After`. SSE streams do not count.
-  version: "1.0.0"
+  version: "0.2.0"
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT

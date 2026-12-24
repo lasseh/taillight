@@ -14,6 +14,19 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 <!-- Add entries here under Added/Changed/Fixed/Security. When cutting a
      release, move them under a new "## [vX.Y.Z] - YYYY-MM-DD" heading. -->
 
+## [v0.2.0] - 2026-12-24
+
+**Migrations:** this is the first tagged release, and its schema is at migration
+000032. A new install runs 000001 to 000032; a deployment that followed `main`
+runs the ones above its current number. Two of them change settings or data
+that you may want to note first: 000012 resets the silence and coalesce times of
+every notification rule to the defaults, and 000022 deletes analysis schedules
+and reports for the removed `all` feed. Entries marked **Upgrade** below name
+the steps that other changes need.
+
+A database created before 2026-03-27, which includes 0.1.0, can't be upgraded:
+the migrations were renumbered that day. Start with an empty database.
+
 > The terminal UI (`taillight-tui`) and the SSH server that hosts it
 > (`taillight-wish`) were extracted into a separate repository —
 > https://github.com/lasseh/taillight-tui. Their changelog now lives there.
