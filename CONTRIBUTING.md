@@ -102,8 +102,9 @@ tag push, and production deploys the tag (see `docs/adr/0007`).
    the tag.
 3. The tag triggers `.github/workflows/release.yml`. It runs the full CI on
    the tagged commit, then cross-builds the `taillight` and
-   `taillight-shipper` binaries, creates the GitHub release with generated
-   notes, and publishes the Docker image to `ghcr.io/lasseh/taillight`.
+   `taillight-shipper` binaries, creates the GitHub release with that
+   version's CHANGELOG section as its text, and publishes the Docker image to
+   `ghcr.io/lasseh/taillight`.
 
 Rolling back across a migration: run `taillight migrate down --steps N`
 with the newer release first, then deploy the older tag. An older release

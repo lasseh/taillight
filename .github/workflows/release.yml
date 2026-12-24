@@ -85,10 +85,18 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Take the release notes from the changelog
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          awk -v heading="## [${TAG_NAME}]" \
+            'index($0, heading) == 1 { found = 1; next } /^## \[/ { found = 0 } found' \
+            CHANGELOG.md > notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v2
         with:
-          generate_release_notes: true
+          body_path: notes.md
           files: dist/*
 
   docker:
