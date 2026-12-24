@@ -6,6 +6,7 @@
 // highlightMessage()/highlightJson(), so the {span, class} allow-list must hold
 // even if Prism or a grammar extension misbehaves.
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import DOMPurify from 'dompurify'
 import { Prism } from '@/lib/prism-global'
 import { MAX_HIGHLIGHT_LEN, highlight, highlightJson, highlightMessage } from '@/lib/highlighter'
 
@@ -140,6 +141,8 @@ describe('highlightMessage — memoization and eviction', () => {
 
   it('evicts the oldest 500 entries once the cache exceeds 3000', () => {
     const spy = vi.spyOn(Prism, 'highlight').mockReturnValue('<span class="token">x</span>')
+    // 3200 real sanitize calls in jsdom time the test out on a busy machine.
+    vi.spyOn(DOMPurify, 'sanitize').mockReturnValue('x')
     for (let i = 0; i < 3200; i++) {
       highlightMessage(`ev:${i}`, 'msg')
     }
