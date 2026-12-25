@@ -271,7 +271,7 @@ The subscription is created **before** the backfill query. This is critical: if 
 
 The backfill logic handles two cases:
 
-**With `Last-Event-ID`** (client reconnecting): Queries `List*Since(sinceID, limit=101)` to fetch events after the last one the client received, and sends at most 100. Results are already in chronological order (ASC). Live delivery starts at the new subscription, so when the 101st row exists (or the query fails) the events in between would be skipped silently: the streamer sends an `event: resync` frame (no id, empty data) after the backfill, and the SPA reloads history from REST.
+**With `Last-Event-ID`** (client reconnecting): Queries `List*Since(sinceID, limit=101)` to fetch events after the last one the client received, and sends at most 100. Results are already in chronological order (ASC). Live delivery starts at the new subscription, so when the 101st row exists (or the query fails, or gets none of the user's read slots in time) the events in between would be skipped silently: the streamer sends an `event: resync` frame (no id, empty data) after the backfill, and the SPA reloads history from REST.
 
 **Without `Last-Event-ID`** (fresh connection): Queries the most recent 100 matching events, then sends them oldest-first by iterating in reverse.
 
