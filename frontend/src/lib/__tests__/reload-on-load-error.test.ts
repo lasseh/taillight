@@ -12,7 +12,7 @@ function setup() {
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: page },
-      { path: '/gone', component: () => Promise.reject(new TypeError('no such script')) },
+      { path: '/:rest(.*)*', component: () => Promise.reject(new TypeError('no such script')) },
     ],
   })
   reloadOnLoadError(router, loadPage)
@@ -38,13 +38,20 @@ describe('reloadOnLoadError', () => {
   it('loads the page from the server, once until a page opens again', async () => {
     const { loadPage, open } = setup()
     await open('/gone')
-    expect(loadPage).toHaveBeenCalledExactlyOnceWith('/gone')
+    expect(loadPage).toHaveBeenCalledExactlyOnceWith(window.location.origin + '/gone')
     await open('/gone')
     expect(loadPage).toHaveBeenCalledTimes(1)
 
     await open('/')
     await open('/gone')
     expect(loadPage).toHaveBeenCalledTimes(2)
+  })
+
+  it('stays on this site when the path starts with two slashes', async () => {
+    const { loadPage, open } = setup()
+    await open('//other.example/page')
+    const url = new URL(loadPage.mock.calls[0]![0], window.location.href)
+    expect(url.origin).toBe(window.location.origin)
   })
 
   it('stays on the page while the server is away', async () => {

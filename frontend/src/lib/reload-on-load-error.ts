@@ -10,14 +10,15 @@ const TRIED = 'taillight-reloaded-for'
  */
 export function reloadOnLoadError(
   router: Router,
-  loadPage = (path: string) => window.location.assign(path),
+  loadPage = (url: string) => window.location.assign(url),
 ) {
   router.onError(async (_err, to) => {
     if (sessionStorage.getItem(TRIED) === to.fullPath) return
     const res = await fetch('/', { method: 'HEAD' }).catch(() => null)
     if (!res?.ok) return
     sessionStorage.setItem(TRIED, to.fullPath)
-    loadPage(to.fullPath)
+    // With the origin in front, a path that starts with // is not another site.
+    loadPage(window.location.origin + to.fullPath)
   })
   router.afterEach((_to, _from, failure) => {
     if (!failure) sessionStorage.removeItem(TRIED)
