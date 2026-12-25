@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/lasseh/taillight/internal/broker"
-	"github.com/lasseh/taillight/internal/httputil"
 	"github.com/lasseh/taillight/internal/model"
 )
 
@@ -178,55 +178,60 @@ func TestIngestAttrsLimits(t *testing.T) {
 	ts := time.Now().UTC().Format(time.RFC3339)
 
 	tests := []struct {
-		name       string
-		attrs      string
-		wantStatus int
+		name     string
+		attrs    string
+		wantStub bool
 	}{
-		{name: "ordinary attrs", attrs: `{"user":"alice","count":42,"ratio":0.25,"ok":true,"tags":["a","b"],"nested":{"n":-7}}`, wantStatus: http.StatusAccepted},
-		{name: "smallest float64", attrs: `{"n":5e-324}`, wantStatus: http.StatusAccepted},
-		{name: "largest float64", attrs: `{"n":1.797e308}`, wantStatus: http.StatusAccepted},
-		{name: "go float encoding", attrs: `{"a":1e+21,"b":1.5e-07}`, wantStatus: http.StatusAccepted},
-		{name: "numeric-looking key and string", attrs: `{"1e131071":"1e131071"}`, wantStatus: http.StatusAccepted},
-		{name: "huge positive exponent", attrs: `{"n":1e131071}`, wantStatus: http.StatusBadRequest},
-		{name: "huge positive exponent upper case and nested", attrs: `{"a":{"b":[1E+131071]}}`, wantStatus: http.StatusBadRequest},
-		{name: "huge negative exponent", attrs: `{"n":1e-16383}`, wantStatus: http.StatusBadRequest},
-		{name: "exponent past int64", attrs: `{"n":1e99999999999999999999}`, wantStatus: http.StatusBadRequest},
-		{name: "exponent at the bound", attrs: `{"n":1e-400}`, wantStatus: http.StatusAccepted},
-		{name: "exponent past the bound", attrs: `{"n":1e-401}`, wantStatus: http.StatusBadRequest},
+		{name: "ordinary attrs", attrs: `{"user":"alice","count":42,"ratio":0.25,"ok":true,"tags":["a","b"],"nested":{"n":-7}}`},
+		{name: "smallest float64", attrs: `{"n":5e-324}`},
+		{name: "largest float64", attrs: `{"n":1.797e308}`},
+		{name: "go float encoding", attrs: `{"a":1e+21,"b":1.5e-07}`},
+		{name: "numeric-looking key and string", attrs: `{"1e131071":"1e131071"}`},
+		{name: "huge positive exponent", attrs: `{"n":1e131071}`, wantStub: true},
+		{name: "huge positive exponent upper case and nested", attrs: `{"a":{"b":[1E+131071]}}`, wantStub: true},
+		{name: "huge negative exponent", attrs: `{"n":1e-16383}`, wantStub: true},
+		{name: "exponent past int64", attrs: `{"n":1e99999999999999999999}`, wantStub: true},
+		{name: "exponent at the bound", attrs: `{"n":1e-400}`},
+		{name: "exponent past the bound", attrs: `{"n":1e-401}`, wantStub: true},
 		// Each 1e-400 is charged its raw bytes plus 400. 161 of them fit in
 		// 64 KB, 162 do not.
-		{name: "printed length just under the cap", attrs: `{"n":` + numberArray("1e-400", 161) + `}`, wantStatus: http.StatusAccepted},
-		{name: "printed length just over the cap", attrs: `{"n":` + numberArray("1e-400", 162) + `}`, wantStatus: http.StatusBadRequest},
-		{name: "raw size under the cap but printed far over", attrs: numberArray("1e400", 10922), wantStatus: http.StatusBadRequest},
-		{name: "raw size over the cap", attrs: numberArray("1", 32769), wantStatus: http.StatusBadRequest},
-		{name: "fraction at the jsonb bound", attrs: `{"n":0.` + strings.Repeat("1", 16383) + `}`, wantStatus: http.StatusAccepted},
-		{name: "fraction past the jsonb bound", attrs: `{"n":0.` + strings.Repeat("1", 16384) + `}`, wantStatus: http.StatusBadRequest},
-		{name: "exponent moves the fraction past the bound", attrs: `{"n":0.` + strings.Repeat("1", 16383) + `e-1}`, wantStatus: http.StatusBadRequest},
-		{name: "exponent moves the fraction within the bound", attrs: `{"n":0.` + strings.Repeat("1", 16384) + `e1}`, wantStatus: http.StatusAccepted},
+		{name: "printed length just under the cap", attrs: `{"n":` + numberArray("1e-400", 161) + `}`},
+		{name: "printed length just over the cap", attrs: `{"n":` + numberArray("1e-400", 162) + `}`, wantStub: true},
+		{name: "raw size under the cap but printed far over", attrs: numberArray("1e400", 10922), wantStub: true},
+		{name: "raw size over the cap", attrs: numberArray("1", 32769), wantStub: true},
+		{name: "fraction at the jsonb bound", attrs: `{"n":0.` + strings.Repeat("1", 16383) + `}`},
+		{name: "fraction past the jsonb bound", attrs: `{"n":0.` + strings.Repeat("1", 16384) + `}`, wantStub: true},
+		{name: "exponent moves the fraction past the bound", attrs: `{"n":0.` + strings.Repeat("1", 16383) + `e-1}`, wantStub: true},
+		{name: "exponent moves the fraction within the bound", attrs: `{"n":0.` + strings.Repeat("1", 16384) + `e1}`},
 		// Under the cap as sent. Each invalid byte becomes three.
-		{name: "repair grows it over the cap", attrs: `{"k":"` + strings.Repeat("\xffa", 20000) + `"}`, wantStatus: http.StatusBadRequest},
+		{name: "repair grows it over the cap", attrs: `{"k":"` + strings.Repeat("\xffa", 20000) + `"}`, wantStub: true},
 	}
 
+	entry := func(attrs string) string {
+		return `{"timestamp":"` + ts + `","level":"INFO","msg":"m","service":"api","host":"web01","attrs":` + attrs + `}`
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			body := `{"logs":[{"timestamp":"` + ts + `","level":"INFO","msg":"m","service":"api","host":"web01","attrs":` + tt.attrs + `}]}`
-			h := NewAppLogIngestHandler(&mockAppLogStore{}, broker.NewAppLogBroker(slog.Default()), slog.Default(), nil)
+			body := `{"logs":[` + entry(`{"n":1}`) + `,` + entry(tt.attrs) + `,` + entry(`{"n":2}`) + `]}`
+			store := &capturingAppLogStore{}
+			h := NewAppLogIngestHandler(store, broker.NewAppLogBroker(slog.Default()), slog.Default(), nil)
 
 			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/applog/ingest", bytes.NewBufferString(body))
 			rec := httptest.NewRecorder()
 			h.Ingest(rec, req)
 
-			if rec.Code != tt.wantStatus {
-				t.Fatalf("got status %d, want %d; body: %.300s", rec.Code, tt.wantStatus, rec.Body.String())
+			if rec.Code != http.StatusAccepted || len(store.got) != 3 {
+				t.Fatalf("got status %d and %d entries, want 202 and 3; body: %.300s", rec.Code, len(store.got), rec.Body.String())
 			}
-			if tt.wantStatus == http.StatusBadRequest {
-				var got httputil.ErrorBody
-				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-					t.Fatalf("decode error body: %v", err)
-				}
-				if got.Error.Code != "validation_failed" {
-					t.Errorf("error code = %q, want validation_failed", got.Error.Code)
-				}
+			if a, b := string(store.got[0].Attrs), string(store.got[2].Attrs); a != `{"n":1}` || b != `{"n":2}` {
+				t.Errorf("neighbours' attrs = %s and %s, want them unchanged", a, b)
+			}
+			want := tt.attrs
+			if tt.wantStub {
+				want = fmt.Sprintf(`{"_attrs_dropped_bytes":%d}`, len(tt.attrs))
+			}
+			if got := string(store.got[1].Attrs); got != want {
+				t.Errorf("attrs = %.200s, want %.200s", got, want)
 			}
 		})
 	}

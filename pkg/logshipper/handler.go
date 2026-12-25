@@ -455,8 +455,8 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 			h.state.encodeFailed.Add(1)
 			entry.Attrs = encodeErrorPayload(err)
 		case len(raw) > maxAttrsBytes:
-			// The server measures these same bytes and would reject the
-			// whole batch; ship the record with a stub instead.
+			// The server would store the same stub, but older versions
+			// reject the whole batch.
 			h.state.encodeFailed.Add(1)
 			entry.Attrs = attrsDroppedPayload(len(raw))
 		default:

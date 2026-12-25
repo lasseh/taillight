@@ -99,7 +99,7 @@ The applog pipeline uses HTTP ingest instead of rsyslog, and broadcasts in-proce
 
 1. **HTTP POST ingest** -- Applications send batches of log entries to `POST /api/v1/applog/ingest` with a JSON body (`{"logs": [...]}`). The endpoint requires an API key with `ingest` scope.
 
-2. **Validation** -- `handler.AppLogIngestHandler.Ingest` (`internal/handler/applog_ingest.go`) enforces limits: max 1000 entries per batch, 5 MB body, 64 KB per message and per attrs blob, 128 chars per service/component, 256 chars per host/source. Log levels are normalized to the five canonical levels; common aliases (TRACE, NOTICE, WARNING, ERR, CRITICAL, CRIT, EMERG, ALERT, SEVERE, PANIC, and the single-letter glog prefixes) map onto them, see `model.AppLogLevelAliasNames`.
+2. **Validation** -- `handler.AppLogIngestHandler.Ingest` (`internal/handler/applog_ingest.go`) enforces limits: max 1000 entries per batch, 5 MB body, 64 KB per message, 64 KB per attrs blob (larger ones are stored as `_attrs_dropped_bytes`), 128 chars per service/component, 256 chars per host/source. Log levels are normalized to the five canonical levels; common aliases (TRACE, NOTICE, WARNING, ERR, CRITICAL, CRIT, EMERG, ALERT, SEVERE, PANIC, and the single-letter glog prefixes) map onto them, see `model.AppLogLevelAliasNames`.
 
 3. **Server-captured metadata** -- The handler stamps `source_ip` (the resolved client IP) and `api_key_id` (the authenticating key) onto each row. Both come from the request context, never the body, so shippers cannot spoof them.
 

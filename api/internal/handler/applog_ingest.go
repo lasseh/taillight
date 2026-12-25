@@ -114,6 +114,8 @@ func (h *AppLogIngestHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 	// Validate all entries and collect errors so the client sees every problem
 	// in one response, not just the first.
 	var errs []string
+	var attrsDropped int
+	var attrsErr error
 	for i, entry := range req.Logs {
 		idx := "logs[" + strconv.Itoa(i) + "]: "
 		if entry.Timestamp.IsZero() {
@@ -154,13 +156,23 @@ func (h *AppLogIngestHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Logs[i].Attrs = repairAttrs(entry.Attrs)
 		if err := checkAttrs(req.Logs[i].Attrs); err != nil {
-			errs = append(errs, idx+err.Error())
+			// Refusing the request would cost the entries beside this one:
+			// clients drop a batch that gets a 4xx. This is the stub they
+			// send themselves for attrs over the limit.
+			req.Logs[i].Attrs = json.RawMessage(fmt.Sprintf(`{"_attrs_dropped_bytes":%d}`, len(entry.Attrs)))
+			attrsDropped++
+			attrsErr = err
 		}
 	}
 	if len(errs) > 0 {
 		metrics.AppLogIngestErrorsTotal.Inc()
 		writeError(w, http.StatusBadRequest, "validation_failed", strings.Join(errs, "; "))
 		return
+	}
+
+	if attrsDropped > 0 {
+		LoggerFromContext(r.Context()).Warn("log attrs replaced by a stub",
+			"batch_size", len(req.Logs), "replaced", attrsDropped, "last_err", attrsErr)
 	}
 
 	// Server-captured ingest metadata, identical for every entry in the batch.

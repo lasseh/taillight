@@ -3344,8 +3344,10 @@ components:
             At most 64 KB. A number written with an exponent counts at the
             length of its full positional form, and its exponent must be
             within -400 to 400. A number can have at most 16383 fraction
-            digits. Invalid UTF-8, NUL and unpaired surrogate escapes are
-            stored as U+FFFD.
+            digits. Attrs outside these limits are stored as
+            `{"_attrs_dropped_bytes": n}`, where n is their size, and the
+            rest of the entry is kept. Invalid UTF-8, NUL and unpaired
+            surrogate escapes are stored as U+FFFD.
 
     # ── Stats ─────────────────────────────────────────────────────────────
     VolumeBucket:

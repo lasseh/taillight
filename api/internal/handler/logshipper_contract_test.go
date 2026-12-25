@@ -6,6 +6,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -96,6 +97,17 @@ func TestLogshipperContract(t *testing.T) {
 						t.Fatalf("Handle: %v", err)
 					}
 				}
+			},
+			wantStored: 3,
+		},
+		{
+			// Handle sends it: only the API counts the printed length.
+			name: "number the database cannot store",
+			log: func(_ *testing.T, h *logshipper.Handler) {
+				logger := slog.New(h)
+				logger.Info("good")
+				logger.Info("odd", "n", json.Number("1e131071"))
+				logger.Info("good")
 			},
 			wantStored: 3,
 		},
