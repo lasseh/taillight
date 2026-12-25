@@ -127,6 +127,21 @@ func AppLogLevelRank(level string) int {
 	return -1
 }
 
+// AppLogLevelSeverity maps a level string to the syslog severity (0-7, lower =
+// more severe) it is compared with.
+func AppLogLevelSeverity(level string) int {
+	switch strings.ToUpper(level) {
+	case "FATAL":
+		return 0
+	case "ERROR":
+		return 3
+	case "WARN":
+		return 4
+	default:
+		return 6
+	}
+}
+
 // AppLogLevelsAtLeast returns the canonical level names ranked at or above
 // floor, least severe first. It feeds SQL `level = ANY($n)` filters; an
 // unrecognised floor returns nil.

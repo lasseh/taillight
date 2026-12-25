@@ -1,6 +1,7 @@
 package notification
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lasseh/taillight/internal/metrics"
+	"github.com/lasseh/taillight/internal/model"
 )
 
 const (
@@ -18,7 +20,8 @@ const (
 	maxWaitingAlerts = 20
 	// heldInterval is how often a channel sends its held alerts.
 	heldInterval = time.Minute
-	// maxHeldNames is how many groups the message about held alerts names.
+	// maxHeldNames is how many groups of a rule the message about held alerts
+	// names.
 	maxHeldNames = 20
 )
 
@@ -27,8 +30,21 @@ const (
 type heldAlerts struct {
 	alerts int
 	events int
-	names  []string // group keys, the first maxHeldNames distinct ones
-	last   Payload
+	rules  []heldRule
+	worst  Payload // the most severe alert, the latest of equals
+}
+
+// heldRule is a rule with alerts among the held ones.
+type heldRule struct {
+	name     string
+	severity int // of its most severe alert
+	alerts   int
+	groups   []heldGroup // most severe first, at most maxHeldNames
+}
+
+type heldGroup struct {
+	name     string
+	severity int // of its most severe alert
 }
 
 // add counts o, the later of the two, into h.
@@ -36,27 +52,72 @@ func (h *heldAlerts) add(o heldAlerts) {
 	if o.alerts == 0 {
 		return
 	}
+	if h.alerts == 0 || payloadSeverity(o.worst) <= payloadSeverity(h.worst) {
+		h.worst = o.worst
+	}
 	h.alerts += o.alerts
 	h.events += o.events
-	h.last = o.last
-	for _, n := range o.names {
-		if len(h.names) < maxHeldNames && !slices.Contains(h.names, n) {
-			h.names = append(h.names, n)
+	for _, r := range o.rules {
+		if i := slices.IndexFunc(h.rules, func(have heldRule) bool { return have.name == r.name }); i >= 0 {
+			h.rules[i].add(r)
+		} else {
+			h.rules = append(h.rules, r)
 		}
 	}
 }
 
-// payload is the latest held alert, with the others described above its
-// message, so that every backend and webhook template can show it.
-func (h *heldAlerts) payload() Payload {
-	text := fmt.Sprintf("%d alerts were held back because the channel was over its limit or down. The notification log lists each one.\nFrom: %s",
-		h.alerts, trimRetained(strings.Join(h.names, ", ")))
-	if h.alerts > len(h.names) && len(h.names) == maxHeldNames {
-		text += " and others"
+// add counts o, held alerts of the same rule, into r.
+func (r *heldRule) add(o heldRule) {
+	r.alerts += o.alerts
+	r.severity = min(r.severity, o.severity)
+	for _, g := range o.groups {
+		if i := slices.IndexFunc(r.groups, func(have heldGroup) bool { return have.name == g.name }); i >= 0 {
+			r.groups[i].severity = min(r.groups[i].severity, g.severity)
+		} else {
+			r.groups = append(r.groups, g)
+		}
 	}
-	text += "\nLatest: "
+	slices.SortStableFunc(r.groups, func(a, b heldGroup) int { return a.severity - b.severity })
+	r.groups = r.groups[:min(len(r.groups), maxHeldNames)]
+}
 
-	p := h.last
+// payloadSeverity is the syslog severity of the payload's event, 0 the most
+// severe.
+func payloadSeverity(p Payload) int {
+	switch {
+	case p.SrvlogEvent != nil:
+		return p.SrvlogEvent.Severity
+	case p.NetlogEvent != nil:
+		return p.NetlogEvent.Severity
+	case p.AppLogEvent != nil:
+		return model.AppLogLevelSeverity(p.AppLogEvent.Level)
+	}
+	return 7
+}
+
+// payload is the most severe held alert, with the others described around its
+// message, so that every backend and webhook template can show it. The group
+// names come last, those of the rule with the most alerts at the very end:
+// senders choose them, and backends cut a long message there.
+func (h *heldAlerts) payload() Payload {
+	before := fmt.Sprintf("%d alerts were held back because the channel was over its limit or down. The notification log lists each one.\nMost severe: ", h.alerts)
+
+	var after strings.Builder
+	rules := slices.SortedStableFunc(slices.Values(h.rules), func(a, b heldRule) int {
+		return cmp.Or(a.severity-b.severity, a.alerts-b.alerts)
+	})
+	for _, r := range rules {
+		names := make([]string, len(r.groups))
+		for i, g := range r.groups {
+			names[i] = g.name
+		}
+		fmt.Fprintf(&after, "\n%s (%d): %s", r.name, r.alerts, trimRetained(strings.Join(names, ", ")))
+		if r.alerts > len(names) && len(names) == maxHeldNames {
+			after.WriteString(" and others")
+		}
+	}
+
+	p := h.worst
 	p.RuleName = heldRuleName
 	p.EventCount = h.events
 	p.IsDigest = false
@@ -64,15 +125,15 @@ func (h *heldAlerts) payload() Payload {
 	switch {
 	case p.SrvlogEvent != nil:
 		ev := *p.SrvlogEvent
-		ev.Message = text + ev.Message
+		ev.Message = before + ev.Message + after.String()
 		p.SrvlogEvent = &ev
 	case p.NetlogEvent != nil:
 		ev := *p.NetlogEvent
-		ev.Message = text + ev.Message
+		ev.Message = before + ev.Message + after.String()
 		p.NetlogEvent = &ev
 	case p.AppLogEvent != nil:
 		ev := *p.AppLogEvent
-		ev.Msg = text + ev.Msg
+		ev.Msg = before + ev.Msg + after.String()
 		p.AppLogEvent = &ev
 	}
 	return p
@@ -104,7 +165,13 @@ func (e *Engine) stopWaiting(channelID int64) {
 // holdBack adds an alert to the ones the channel sends together. The first one
 // stays to send them all, so each channel has at most one sender.
 func (e *Engine) holdBack(ctx context.Context, channelID int64, payload Payload) {
-	one := heldAlerts{alerts: 1, events: payload.EventCount, names: []string{payload.GroupKey}, last: trimForDigest(payload)}
+	severity := payloadSeverity(payload)
+	one := heldAlerts{
+		alerts: 1,
+		events: payload.EventCount,
+		rules:  []heldRule{{payload.RuleName, severity, 1, []heldGroup{{payload.GroupKey, severity}}}},
+		worst:  trimForDigest(payload),
+	}
 
 	e.heldMu.Lock()
 	if held, ok := e.held[channelID]; ok {

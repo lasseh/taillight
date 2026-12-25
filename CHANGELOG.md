@@ -25,7 +25,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 ### Changed
 
 - `TRUSTED_PROXIES` and `trusted_proxies` also take host names, such as a Docker Compose service, and `.env.example` now trusts the bundled frontend.
-- Alerts over a channel's rate limit are no longer lost. The channel sends them as one message a minute, which gives their number, the hosts and the latest event. The same goes for alerts past the first 20 that wait while a channel is down. Scheduled summaries and analysis reports are no longer limited.
+- Alerts over a channel's rate limit are no longer lost. The channel sends them as one message a minute, which gives their number, the rules and hosts, and the most severe event. The same goes for alerts past the first 20 that wait while a channel is down. Scheduled summaries and analysis reports are no longer limited.
 - When a rule tracks more than 10,000 hosts, new ones share one alert and its digests. Before, they were dropped without a trace.
 - The notification log shows a general reason for a failed attempt, such as `connection failed`. The full error, which can name internal hosts, is in the server log.
 - Application log ingest answers 202 instead of 400 for `attrs` that are too large or hold a number the database cannot store. It stores `_attrs_dropped_bytes` in their place and keeps the entry and the rest of the batch. The API logs a warning.

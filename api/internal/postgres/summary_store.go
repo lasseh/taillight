@@ -340,27 +340,13 @@ func (s *Store) getTopAppLogIssues(ctx context.Context, since time.Time, hostnam
 			return notification.TopIssue{}, fmt.Errorf("scan: %w", err)
 		}
 		ti.Kind = "applog"
-		ti.Severity = appLogLevelToSeverity(ti.Label)
+		ti.Severity = model.AppLogLevelSeverity(ti.Label)
 		return ti, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return issues, nil
-}
-
-// appLogLevelToSeverity maps applog text levels to numeric severity for sorting.
-func appLogLevelToSeverity(level string) int {
-	switch level {
-	case appLevelFatal:
-		return 0
-	case appLevelError:
-		return 3
-	case appLevelWarn:
-		return 4
-	default:
-		return 6
-	}
 }
 
 // --- Scan helpers ---

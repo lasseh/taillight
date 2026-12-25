@@ -50,7 +50,7 @@ func (b *inboxBackend) delivered() []Payload {
 
 func hostAlert(host string) Payload {
 	return Payload{
-		Kind: EventKindSrvlog, EventCount: 1, GroupKey: host,
+		Kind: EventKindSrvlog, RuleName: "r", EventCount: 1, GroupKey: host,
 		SrvlogEvent: &model.SrvlogEvent{Hostname: host, Message: "disk full on " + host},
 	}
 }
@@ -110,7 +110,7 @@ func TestHeld_RateLimitedAlertsArriveTogether(t *testing.T) {
 		got := inbox[3]
 		msg := got.SrvlogEvent.Message
 		if got.EventCount != 3 || !strings.Contains(msg, "3 alerts were held back") ||
-			!strings.Contains(msg, "edge-2, edge-3, edge-4") || !strings.HasSuffix(msg, "disk full on edge-4") {
+			!strings.Contains(msg, "Most severe: disk full on edge-4\n") || !strings.HasSuffix(msg, "\nr (3): edge-2, edge-3, edge-4") {
 			t.Errorf("held message with %d events = %q", got.EventCount, msg)
 		}
 		if senders, _ := heldState(e); senders != 0 {
@@ -172,6 +172,101 @@ func TestHeld_FloodDuringOutage(t *testing.T) {
 			t.Errorf("left over: %d senders, %d waiting alerts", senders, waiting)
 		}
 	})
+}
+
+// TestHeld_MostSevereIsShown: the message about held alerts shows the most
+// severe one, wherever it came in the flood, and counts the alerts per rule.
+func TestHeld_MostSevereIsShown(t *testing.T) {
+	critical := Payload{
+		Kind: EventKindNetlog, RuleName: "Core down", EventCount: 1, GroupKey: "core-1",
+		NetlogEvent: &model.NetlogEvent{Hostname: "core-1", Severity: 0, Message: "power supply failed"},
+	}
+	fatal := Payload{
+		Kind: EventKindAppLog, RuleName: "App crash", EventCount: 1, GroupKey: "billing",
+		AppLogEvent: &model.AppLogEvent{Service: "billing", Level: "FATAL", Msg: "out of memory"},
+	}
+	info := func(i int) Payload {
+		p := hostAlert(fmt.Sprintf("made-up-%d", i))
+		p.RuleName = "Login failures"
+		p.SrvlogEvent.Severity = 6
+		return p
+	}
+	sameSeverity := critical
+	sameSeverity.NetlogEvent = &model.NetlogEvent{Hostname: "core-1", Severity: 6, Message: "link down"}
+	sameRule := hostAlert("db-1") // severity 0
+	sameRule.RuleName = "Login failures"
+	const flood = 2 * maxHeldNames
+
+	tests := []struct {
+		name  string
+		alert Payload
+		at    int  // the alert's place in the flood
+		retry bool // the first message fails, with half of the flood after it
+		text  func(Payload) string
+		want  []string
+	}{
+		{"first", critical, 0, false, func(p Payload) string { return p.NetlogEvent.Message },
+			[]string{"Most severe: power supply failed\n", "\nCore down (1): core-1\nLogin failures (40): made-up-0, "}},
+		{"last", critical, flood, false, func(p Payload) string { return p.NetlogEvent.Message },
+			[]string{"Most severe: power supply failed\n", "\nCore down (1): core-1\nLogin failures (40): made-up-0, "}},
+		{"message sent again", critical, 0, true, func(p Payload) string { return p.NetlogEvent.Message },
+			[]string{"Most severe: power supply failed\n", "\nCore down (1): core-1\nLogin failures (40): made-up-0, "}},
+		{"last of the same severity", sameSeverity, flood, false, func(p Payload) string { return p.NetlogEvent.Message },
+			[]string{"Most severe: link down\n", "\nCore down (1): core-1\nLogin failures (40): made-up-0, "}},
+		{"last of the same rule", sameRule, flood, false, func(p Payload) string { return p.SrvlogEvent.Message },
+			[]string{"Most severe: disk full on db-1\n", "\nLogin failures (41): db-1, made-up-0, "}},
+		{"application log", fatal, 0, false, func(p Payload) string { return p.AppLogEvent.Msg },
+			[]string{"Most severe: out of memory\n", "\nApp crash (1): billing\nLogin failures (40): made-up-0, "}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				backend := &inboxBackend{down: tt.retry}
+				e, _, ch := heldTestEngine(t, ChannelTypeWebhook, backend)
+				defer e.rateLimiter.Stop()
+				hold := func(p Payload) {
+					go e.holdBack(t.Context(), ch.ID, p)
+					synctest.Wait()
+				}
+
+				for i := range flood + 1 {
+					if i == tt.at {
+						hold(tt.alert)
+					}
+					if tt.retry && i == flood/2 {
+						time.Sleep(heldInterval + time.Second)
+						backend.setDown(false)
+					}
+					if i < flood {
+						hold(info(i))
+					}
+				}
+				time.Sleep(heldInterval)
+				synctest.Wait()
+
+				inbox := backend.delivered()
+				if len(inbox) != 1 {
+					t.Fatalf("%d messages, want 1", len(inbox))
+				}
+				if inbox[0].Kind != tt.alert.Kind || inbox[0].EventCount != flood+1 {
+					t.Fatalf("shown: %s with %d events, want %s with %d", inbox[0].Kind, inbox[0].EventCount, tt.alert.Kind, flood+1)
+				}
+				for _, want := range tt.want {
+					if msg := tt.text(inbox[0]); !strings.Contains(msg, want) {
+						t.Errorf("message %q lacks %q", msg, want)
+					}
+				}
+
+				// Nothing of the sent message is left in the next one.
+				hold(info(999))
+				time.Sleep(heldInterval)
+				synctest.Wait()
+				if inbox = backend.delivered(); len(inbox) != 2 || inbox[1].SrvlogEvent == nil || inbox[1].EventCount != 1 {
+					t.Errorf("the next held alert did not arrive on its own: %+v", inbox[1:])
+				}
+			})
+		})
+	}
 }
 
 // TestHeld_ChannelRemoved: held alerts are dropped with their channel.
