@@ -27,7 +27,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
-- A syslog message from a link-local IPv6 address no longer stops its feed. Deploy the new `rsyslog/conf.d/01-templates.conf` and `20-ruleset.conf` together, because the templates use a variable the rulesets set. Logging in and sending application logs from such an address work too.
+- A syslog message from a link-local IPv6 address no longer stops its feed. The change is in `rsyslog/conf.d/01-templates.conf`. Logging in and sending application logs from such an address work too.
 - `taillight-shipper` and `pkg/logshipper` send an entry whose time is outside years 1 to 9998 with the current time. Before, the API refused the whole batch.
 - Python SDK: a traceback full of quotes or control characters is cut to fit instead of costing the whole batch, and a refused batch at shutdown no longer drops the ones after it.
 - Opening many live views with a search no longer takes all database connections from other users. The first query of a stream now counts toward the limit of 4 reads at a time per user.
