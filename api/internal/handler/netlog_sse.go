@@ -16,14 +16,16 @@ import (
 type NetlogSSEHandler struct {
 	broker   *broker.NetlogBroker
 	store    NetlogStore
+	reads    *ReadLimiter
 	mutes    MuteRuleSet
 	logger   *slog.Logger
 	lifetime time.Duration // 0 → sseMaxLifetime ± sseLifetimeJitter (overridable in tests)
 }
 
-// NewNetlogSSEHandler creates a new NetlogSSEHandler.
-func NewNetlogSSEHandler(b *broker.NetlogBroker, s NetlogStore, mutes MuteRuleSet, l *slog.Logger) *NetlogSSEHandler {
-	return &NetlogSSEHandler{broker: b, store: s, mutes: mutes, logger: l}
+// NewNetlogSSEHandler creates a new NetlogSSEHandler. reads bounds the backfill
+// queries per client; nil means no limit.
+func NewNetlogSSEHandler(b *broker.NetlogBroker, s NetlogStore, mutes MuteRuleSet, reads *ReadLimiter, l *slog.Logger) *NetlogSSEHandler {
+	return &NetlogSSEHandler{broker: b, store: s, mutes: mutes, reads: reads, logger: l}
 }
 
 // Stream handles GET /api/v1/netlog/stream.
@@ -73,6 +75,7 @@ func (h *NetlogSSEHandler) Stream(w http.ResponseWriter, r *http.Request) {
 		label:    "netlog",
 		eventID:  func(e model.NetlogEvent) int64 { return e.ID },
 		logger:   logger,
+		reads:    h.reads,
 		lifetime: h.lifetime,
 		// Backfill is marked at connect, never excluded: live events were
 		// marked at dispatch, so a reconnecting client hides backfill the

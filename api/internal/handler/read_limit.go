@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -23,7 +25,8 @@ const (
 // ReadLimiter caps concurrent log read requests per principal: the
 // authenticated user, or the client IP when the request is anonymous (the key
 // SSE subscriptions are capped by, see sseClientKey). A request over the cap
-// waits for a slot, then gets 429.
+// waits for a slot, then gets 429. A stream holds a slot only for its backfill
+// query.
 type ReadLimiter struct {
 	max     int // per authenticated user
 	anonMax int // per client IP of anonymous requests
@@ -57,24 +60,43 @@ func NewReadLimiter(anonMax int) *ReadLimiter {
 // Middleware runs next once the request's principal has a free slot.
 func (l *ReadLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := sseClientKey(r)
-		s := l.join(key)
-		defer l.leave(key, s)
-
-		timer := time.NewTimer(l.wait)
-		defer timer.Stop()
-		select {
-		case s.sem <- struct{}{}:
-		case <-timer.C:
+		release, err := l.acquire(r.Context(), sseClientKey(r))
+		if errors.Is(err, errNoReadSlot) {
 			w.Header().Set("Retry-After", "1")
 			writeError(w, http.StatusTooManyRequests, "too_many_requests", "too many concurrent requests, retry shortly")
 			return
-		case <-r.Context().Done():
-			return
 		}
-		defer func() { <-s.sem }()
+		if err != nil {
+			return // the client is gone
+		}
+		defer release()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// errNoReadSlot means that no slot came free within the limiter's wait.
+var errNoReadSlot = errors.New("no free read slot")
+
+// acquire waits for a slot of the principal key and returns the function that
+// frees it. It gives up with errNoReadSlot, or with ctx's error when ctx ends
+// first. A nil limiter has no limit.
+func (l *ReadLimiter) acquire(ctx context.Context, key string) (release func(), err error) {
+	if l == nil {
+		return func() {}, nil
+	}
+	s := l.join(key)
+	timer := time.NewTimer(l.wait)
+	defer timer.Stop()
+	select {
+	case s.sem <- struct{}{}:
+		return func() { <-s.sem; l.leave(key, s) }, nil
+	case <-timer.C:
+		err = errNoReadSlot
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	l.leave(key, s)
+	return nil, err
 }
 
 func (l *ReadLimiter) join(key string) *principalSlots {
