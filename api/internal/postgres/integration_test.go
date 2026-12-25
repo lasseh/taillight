@@ -258,6 +258,21 @@ func TestIntegration_AppLogBatchKeepsGoodEntries(t *testing.T) {
 	}
 }
 
+// TestIntegration_AppLogLargeEntryStoresFast verifies that no column or index
+// makes a message at the size limit expensive to store.
+func TestIntegration_AppLogLargeEntryStoresFast(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "applog_events")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	if _, err := NewStore(pool).InsertLogBatch(ctx, []model.AppLogEvent{
+		{Timestamp: time.Now().UTC(), Level: "INFO", Service: "svc", Host: "h", Msg: strings.Repeat("a_", 32*1024)},
+	}); err != nil {
+		t.Fatalf("InsertLogBatch: %v", err)
+	}
+}
+
 // TestIntegration_GetAPIKeyByHash verifies the API-key/user join maps every
 // field correctly — the lookup the API-key middleware relies on.
 func TestIntegration_GetAPIKeyByHash(t *testing.T) {

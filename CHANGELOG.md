@@ -16,9 +16,17 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
      Leave out refactors, tests and CI. When cutting a release, move the
      entries under a new "## [vX.Y.Z] - YYYY-MM-DD" heading. -->
 
+### Upgrading
+
+- Migration 000033 drops the unused `search_vector` column from `applog_events`. A build from before v0.2.0 still searches with it, so after a rollback that far, application log search finds nothing.
+
 ### Changed
 
 - ntfy messages for application logs now show the error behind the event, from its `err` or `error` attribute.
+
+### Fixed
+
+- Storing a very long application log message no longer keeps the database busy for seconds.
 
 ## [v0.2.0] - 2026-12-24
 

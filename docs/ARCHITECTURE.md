@@ -359,14 +359,7 @@ CREATE TABLE applog_events (
     attrs         JSONB,
     msg_pattern   TEXT        NOT NULL DEFAULT '',
     source_ip     INET,           -- captured by the ingest handler, not the client
-    api_key_id    UUID,           -- ID of the API key that authenticated the batch
-    search_vector tsvector GENERATED ALWAYS AS (
-        to_tsvector('simple', coalesce(service,'') || ' ' ||
-                              coalesce(component,'') || ' ' ||
-                              coalesce(host,'') || ' ' ||
-                              coalesce(msg,'') || ' ' ||
-                              coalesce(attrs::text,''))
-    ) STORED
+    api_key_id    UUID            -- ID of the API key that authenticated the batch
 );
 ```
 
@@ -390,8 +383,6 @@ CREATE TABLE applog_events (
 | `idx_applog_service_received` | `(service, received_at DESC)` | Service filter |
 | `idx_applog_level_received` | `(level, received_at DESC)` | Level filter |
 | `idx_applog_host_received` | `(host, received_at DESC)` | Host filter |
-
-`search_vector` is unused since search moved to substring matching (migration 000031).
 
 **Triggers:** `trg_applog_meta_cache` (service/component/host upsert) and `trg_applog_msg_pattern`. The continuous aggregate `applog_summary_hourly` buckets counts by hour × service × level.
 
@@ -632,8 +623,7 @@ The router's `beforeEach` hook redirects unauthenticated users to `/login` unles
 
 - **Cursor pagination** -- Keyset pagination using `(received_at, id) < (?, ?)` tuple comparison avoids OFFSET performance degradation on large tables.
 - **Compound indexes** -- Every filter column has a compound index with `received_at DESC` to enable sort elimination and index-only scans.
-- **Trigram search** -- `pg_trgm` GIN indexes on `message` enable efficient `ILIKE '%term%'` substring search without sequential scans.
-- **Full-text search** -- Applog events use a stored `tsvector` column with a GIN index for full-text search across service, component, host, message, and attrs.
+- **Trigram search** -- `pg_trgm` GIN indexes on `message` enable efficient `ILIKE '%term%'` substring search on srvlog and netlog without sequential scans. Applog search uses the same `ILIKE` without an index.
 - **Columnstore** -- Chunks older than 1 day are converted to columnar storage, reducing storage footprint.
 - **Meta caches** -- Instead of `SELECT DISTINCT` (which scans entire hypertables), trigger-maintained cache tables provide O(1) lookups for filter dropdown values.
 - **Pre-computed msg_pattern** -- Top-message aggregation groups by a trigger-computed normalized pattern instead of regexing at query time.
