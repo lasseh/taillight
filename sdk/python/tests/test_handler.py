@@ -542,6 +542,13 @@ class TestIngestContract(unittest.TestCase):
         self.assertTrue(attrs["exception"].endswith(" the end"))
         self.assertLessEqual(len(json.dumps(attrs)), 64 * 1024)
 
+    def test_traceback_fits_after_json_escapes_it(self):
+        for text in ('"' * 33_000, "\x01" * 11_000):
+            with self.subTest(text[0]):
+                attrs = self.ship("m", (), stack=text, job=3)["attrs"]
+                self.assertTrue(attrs["stack"].endswith(text[-5000:]))
+                self.assertLessEqual(len(json.dumps(attrs)), 64 * 1024)
+
     def test_values_json_cannot_hold(self):
         loop = {}
         loop["self"] = loop
@@ -636,6 +643,17 @@ class TestIngestContract(unittest.TestCase):
             handler.shutdown()
         self.assertEqual(len(self.server.captured), 2)
         self.assertEqual(handler.send_failed, 35)
+
+    def test_shutdown_goes_on_after_a_refused_batch(self):
+        with mock.patch("taillight_sdk._handler._BACKOFF_INITIAL", 60.0):
+            self.server.statuses = [503, 400]
+            handler = self.handler(batch_size=10)
+            for i in range(35):
+                handler.emit(logging.LogRecord("x", logging.INFO, "app.py", 7, "m%d", (i,), None))
+            time.sleep(0.2)
+            handler.shutdown()
+        self.assertEqual(len(self.server.captured), 5)
+        self.assertEqual(handler.send_failed, 10)
 
     def test_big_entries_are_split_over_requests(self):
         handler = self.handler(flush_interval=0.3)

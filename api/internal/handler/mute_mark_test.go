@@ -356,8 +356,8 @@ func sseBackfill(t *testing.T, h http.HandlerFunc, lastEventID string, n int) []
 
 func TestSSEBackfillIsMarked(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
-	netH := NewNetlogSSEHandler(broker.NewNetlogBroker(logger), &recordingNetlogStore{events: markNetlogEvents}, markRules(), logger)
-	srvH := NewSrvlogSSEHandler(broker.NewSrvlogBroker(logger), &recordingSrvlogStore{events: markSrvlogEvents}, markRules(), logger)
+	netH := NewNetlogSSEHandler(broker.NewNetlogBroker(logger), &recordingNetlogStore{events: markNetlogEvents}, markRules(), nil, logger)
+	srvH := NewSrvlogSSEHandler(broker.NewSrvlogBroker(logger), &recordingSrvlogStore{events: markSrvlogEvents}, markRules(), nil, logger)
 
 	for _, mode := range []struct{ name, lastEventID string }{{"recent", ""}, {"since", "1"}} {
 		t.Run(mode.name, func(t *testing.T) {

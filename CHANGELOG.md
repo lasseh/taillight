@@ -16,9 +16,37 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
      Leave out refactors, tests and CI. When cutting a release, move the
      entries under a new "## [vX.Y.Z] - YYYY-MM-DD" heading. -->
 
+### Upgrading
+
+- An API key with the `admin` scope that belongs to an LDAP or OIDC account now stops working 30 days after its owner's last login, and works again when they log in. An admin who is removed from the directory loses such a key this way. For automation that needs an admin key, make the key with a local account. Keys with only `read` or `ingest` are not affected.
+- Behind the bundled frontend, all users share one login limit until the API knows about it. Copy `REAL_IP_HEADER=X-Real-IP` and `TRUSTED_PROXIES=frontend` from `.env.example` into your `.env`. A new install has them.
+- Migration 000033 drops the unused `search_vector` column from `applog_events`. A build from before v0.2.0 still searches with it, so after a rollback that far, application log search finds nothing.
+
 ### Changed
 
+- `TRUSTED_PROXIES` and `trusted_proxies` also take host names, such as a Docker Compose service, and `.env.example` now trusts the bundled frontend.
+- Alerts over a channel's rate limit are no longer lost. The channel sends them as one message a minute, which gives their number, the hosts and the latest event. The same goes for alerts past the first 20 that wait while a channel is down. Scheduled summaries and analysis reports are no longer limited.
+- When a rule tracks more than 10,000 hosts, new ones share one alert and its digests. Before, they were dropped without a trace.
+- The notification log shows a general reason for a failed attempt, such as `connection failed`. The full error, which can name internal hosts, is in the server log.
+- Application log ingest answers 202 instead of 400 for `attrs` that are too large or hold a number the database cannot store. It stores `_attrs_dropped_bytes` in their place and keeps the entry and the rest of the batch. The API logs a warning.
 - ntfy messages for application logs now show the error behind the event, from its `err` or `error` attribute.
+
+### Fixed
+
+- A burst of thousands of made-up host names no longer pushes the real devices out of the filter suggestions.
+- The volume charts stay readable when a host or service is named `x`, `total` or `constructor`.
+- A syslog message from a link-local IPv6 address no longer stops its feed. The change is in `rsyslog/conf.d/01-templates.conf`. Logging in and sending application logs from such an address work too.
+- `taillight-shipper` and `pkg/logshipper` send an entry whose time is outside years 1 to 9998 with the current time. Before, the API refused the whole batch.
+- Python SDK: a traceback full of quotes or control characters is cut to fit instead of costing the whole batch, and a refused batch at shutdown no longer drops the ones after it.
+- Opening many live views with a search no longer takes all database connections from other users. The first query of a stream now counts toward the limit of 4 reads at a time per user.
+- After a lost database connection with more than about 20,000 missed syslog messages, some of them no longer show up twice in the live view or alert twice.
+- Resetting a password or deactivating an account also stops requests that were already on their way: they can no longer create a session or an API key, or change a password.
+- Changing your own password allows as many wrong attempts as the login page, then answers 429. Failed attempts are logged.
+- An LDAP login that takes over a username ends the previous holder's access even when that account was created at the same moment.
+- Storing a very long application log message no longer keeps the database busy for seconds.
+- One sender with many or very long made-up message IDs can no longer fill the memory of the API during an AI analysis.
+- In demo mode, visitors behind a reverse proxy can no longer send application logs when `REAL_IP_HEADER` or `TRUSTED_PROXIES` is missing or wrong. Requests with an `X-Real-IP` header are refused.
+- The automatic page reload after an upgrade always stays on Taillight's own site.
 
 ## [v0.2.0] - 2026-12-24
 

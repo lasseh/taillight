@@ -162,6 +162,42 @@ func TestSSEStreamer_BackfillThenLive(t *testing.T) {
 	}
 }
 
+// A backfill query takes one of the client's read slots, and gives it back
+// before it writes to the client.
+func TestSSEStreamer_BackfillTakesReadSlot(t *testing.T) {
+	reads := NewReadLimiter(1)
+	reads.max = 1
+	b := broker.NewSrvlogBroker(testLogger())
+	var busy bool
+	s := newSrvlogStreamer(b, nil, func() ([]model.SrvlogEvent, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		_, err := reads.acquire(ctx, "user:1")
+		busy = err != nil
+		return srvlogEvents(1), nil
+	})
+	s.reads, s.backfillTimeout = reads, 50*time.Millisecond
+
+	sink := &recordSink{}
+	s.backfill(context.Background(), sink, model.SrvlogFilter{}, 1, "user:1")
+	if !busy {
+		t.Error("the query ran without a read slot")
+	}
+	release, err := reads.acquire(context.Background(), "user:1")
+	if err != nil {
+		t.Fatalf("slot still held after the backfill: %v", err)
+	}
+	defer release()
+
+	// With no free slot the query does not run, and the client is told to
+	// reload its history.
+	busy = false
+	s.backfill(context.Background(), sink, model.SrvlogFilter{}, 1, "user:1")
+	if ids, _ := sink.snapshot(); len(ids) != 1 || busy || len(sink.resyncs()) != 1 {
+		t.Errorf("ids = %v, query ran = %v, resyncs = %v; want one event, no query, one resync", ids, busy, sink.resyncs())
+	}
+}
+
 // A live event whose ID was already covered by backfill must be skipped.
 func TestSSEStreamer_DedupBackfilledLive(t *testing.T) {
 	b := broker.NewSrvlogBroker(testLogger())
@@ -697,11 +733,11 @@ func TestSSEStreamLifetimeForcesReauthorization(t *testing.T) {
 	srvlogBroker := broker.NewSrvlogBroker(logger)
 	netlogBroker := broker.NewNetlogBroker(logger)
 	applogBroker := broker.NewAppLogBroker(logger)
-	srvlogH := NewSrvlogSSEHandler(srvlogBroker, &recordingSrvlogStore{}, markRules(), logger)
+	srvlogH := NewSrvlogSSEHandler(srvlogBroker, &recordingSrvlogStore{}, markRules(), nil, logger)
 	srvlogH.lifetime = lifetime
-	netlogH := NewNetlogSSEHandler(netlogBroker, &recordingNetlogStore{}, markRules(), logger)
+	netlogH := NewNetlogSSEHandler(netlogBroker, &recordingNetlogStore{}, markRules(), nil, logger)
 	netlogH.lifetime = lifetime
-	applogH := NewAppLogSSEHandler(applogBroker, &mockAppLogStore{}, logger)
+	applogH := NewAppLogSSEHandler(applogBroker, &mockAppLogStore{}, nil, logger)
 	applogH.lifetime = lifetime
 
 	feeds := []struct {

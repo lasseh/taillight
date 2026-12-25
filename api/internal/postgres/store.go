@@ -18,6 +18,9 @@ var psq = sq.StatementBuilder.PlaceholderFormat(sq.Dollar)
 const (
 	// metaLimit caps the number of distinct values returned by meta queries.
 	metaLimit = 10000
+	// metaKnownLimit is how many of the values known longest a list shows
+	// even when they are not among the most recent metaLimit.
+	metaKnownLimit = metaLimit / 2
 	// topSourcesLimit caps the number of top hosts/services returned in summaries.
 	topSourcesLimit = 20
 )
@@ -149,27 +152,27 @@ func (s *Store) listMetaStrings(ctx context.Context, cacheTable, column, search 
 	return values, nil
 }
 
-// metaPick returns a FROM item, aliased mc, with the at most metaLimit cached
-// values of column a list shows, the ORDER BY to show them in, and the query's
-// arguments.
+// metaPick returns a FROM item, aliased mc, with the cached values of column a
+// list shows, the ORDER BY to show them in, and the query's arguments.
 //
-// Without a search it picks the most recently seen values, so a burst of names
-// that sort early cannot hide a device that is logging, and orders them by
-// value. With one it picks the values containing search, case-insensitively. A
+// Without a search it picks the metaLimit most recently seen values, and the
+// metaKnownLimit values known longest, which a burst of new names cannot push
+// out, and orders them by value. With one it picks at most metaLimit of the values containing search, case-insensitively. A
 // value equal to search sorts first, then values equal to it ignoring case, so
 // neither values that merely contain the name nor its case variants can push it
 // past the cap.
 func metaPick(cacheTable, column, search string) (from, order string, args []any) {
 	args = []any{column, metaLimit}
-	where, pick, order := "", "last_seen_at DESC NULLS LAST, value", "value"
+	pick := "(SELECT value FROM " + cacheTable + " WHERE column_name = $1%s ORDER BY %s LIMIT %s)"
 	if search != "" {
 		args = append(args, "%"+escapeLike(search)+"%", search)
-		where = " AND value ILIKE $3"
 		order = "value = $4 DESC, lower(value) = lower($4) DESC, value"
-		pick = order
+		return fmt.Sprintf(pick, " AND value ILIKE $3", order, "$2") + " mc", order, args
 	}
-	from = fmt.Sprintf("(SELECT value FROM %s WHERE column_name = $1%s ORDER BY %s LIMIT $2) mc", cacheTable, where, pick)
-	return from, order, args
+	args = append(args, metaKnownLimit)
+	from = "(" + fmt.Sprintf(pick, "", "last_seen_at DESC NULLS LAST, value", "$2") +
+		" UNION " + fmt.Sprintf(pick, "", "first_seen_at, value", "$3") + ") mc"
+	return from, "value", args
 }
 
 // escapeLike escapes LIKE/ILIKE metacharacters so they are treated as literals.

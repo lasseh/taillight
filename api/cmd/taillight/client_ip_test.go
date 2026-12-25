@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -43,7 +45,7 @@ func TestClientIPMiddleware(t *testing.T) {
 				got = middleware.GetClientIP(r.Context())
 			})
 			cfg := config.Config{RealIPHeader: tt.realIPHeader, TrustedProxies: tt.trustedProxies}
-			handler := clientIPMiddleware(cfg)(next)
+			handler := clientIPMiddleware(cfg, slog.New(slog.DiscardHandler))(next)
 
 			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 			req.RemoteAddr = tt.remoteAddr
@@ -69,7 +71,7 @@ func TestClientIPMiddlewareSpoofedHeaderStableKey(t *testing.T) {
 		got = middleware.GetClientIP(r.Context())
 	})
 	cfg := config.Config{RealIPHeader: "X-Real-IP", TrustedProxies: prefixes("10.0.0.0/8")}
-	handler := clientIPMiddleware(cfg)(next)
+	handler := clientIPMiddleware(cfg, slog.New(slog.DiscardHandler))(next)
 
 	for _, spoofed := range []string{"9.9.9.9", "8.8.8.8", "1.2.3.4"} {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/login", nil)
@@ -80,6 +82,53 @@ func TestClientIPMiddlewareSpoofedHeaderStableKey(t *testing.T) {
 		if got != "203.0.113.7" {
 			t.Errorf("spoofed %q: GetClientIP = %q, want peer 203.0.113.7", spoofed, got)
 		}
+	}
+}
+
+// TestClientIPMiddlewareProxyHosts: with only names listed, the header counts
+// from the address a name has now, and from nobody while it does not resolve.
+func TestClientIPMiddlewareProxyHosts(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	var answer []netip.Addr
+	hosts := &proxyHosts{names: []string{"frontend"}, lookup: func(context.Context, string, string) ([]netip.Addr, error) {
+		if answer == nil {
+			return nil, errors.New("no such host")
+		}
+		return answer, nil
+	}}
+	const before, after = "172.18.0.5:4000", "172.18.0.9:4000"
+	check := func(when string, wantBefore, wantAfter bool) {
+		t.Helper()
+		if got := peerIsTrustedProxy(before, nil, hosts); got != wantBefore {
+			t.Errorf("%s: %s trusted = %v, want %v", when, before, got, wantBefore)
+		}
+		if got := peerIsTrustedProxy(after, nil, hosts); got != wantAfter {
+			t.Errorf("%s: %s trusted = %v, want %v", when, after, got, wantAfter)
+		}
+	}
+	check("before the first lookup", false, false)
+	hosts.refresh(logger)
+	check("not resolving", false, false)
+	answer = []netip.Addr{netip.MustParseAddr("::ffff:172.18.0.5")}
+	hosts.refresh(logger)
+	check("resolved", true, false)
+	answer = []netip.Addr{netip.MustParseAddr("172.18.0.9")}
+	hosts.refresh(logger)
+	check("new address", false, true)
+	answer = nil
+	hosts.refresh(logger)
+	check("gone", false, false)
+
+	// A name alone must not leave the header trusted from any peer.
+	var got string
+	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = middleware.GetClientIP(r.Context()) })
+	cfg := config.Config{RealIPHeader: "X-Real-IP", TrustedProxyHosts: []string{"proxy.invalid"}}
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
+	req.RemoteAddr = "203.0.113.7:443"
+	req.Header.Set("X-Real-IP", "9.9.9.9")
+	clientIPMiddleware(cfg, logger)(next).ServeHTTP(httptest.NewRecorder(), req)
+	if got != "203.0.113.7" {
+		t.Errorf("GetClientIP = %q, want the peer 203.0.113.7", got)
 	}
 }
 

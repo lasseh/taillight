@@ -132,14 +132,14 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
-// TestLoadTrustedProxies verifies trusted_proxies entries parse as CIDRs or
-// bare IPs (normalized to single-address prefixes) and that an invalid entry
-// fails Load.
+// TestLoadTrustedProxies verifies trusted_proxies entries parse as CIDRs,
+// bare IPs (normalized to single-address prefixes) or host names, and that an
+// invalid entry fails Load.
 func TestLoadTrustedProxies(t *testing.T) {
 	dir := t.TempDir()
 
 	path := filepath.Join(dir, "config.yml")
-	yml := "trusted_proxies:\n  - \"172.18.0.0/16\"\n  - \"127.0.0.1\"\n"
+	yml := "trusted_proxies:\n  - \"172.18.0.0/16\"\n  - \"127.0.0.1\"\n  - frontend\n  - proxy-1.example.com\n"
 	if err := os.WriteFile(path, []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -155,12 +155,18 @@ func TestLoadTrustedProxies(t *testing.T) {
 		t.Errorf("TrustedProxies = %v, want %v", cfg.TrustedProxies, want)
 	}
 
-	bad := filepath.Join(dir, "bad.yml")
-	if err := os.WriteFile(bad, []byte("trusted_proxies:\n  - \"not-a-cidr\"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if want := []string{"frontend", "proxy-1.example.com"}; !slices.Equal(cfg.TrustedProxyHosts, want) {
+		t.Errorf("TrustedProxyHosts = %v, want %v", cfg.TrustedProxyHosts, want)
 	}
-	if _, err := Load(bad); err == nil {
-		t.Error("Load() with invalid trusted_proxies entry should fail")
+
+	for _, entry := range []string{"172.18.0.0/99", "172.18.0", "172.18.0.256", "a,b", "frontend/16", "http://frontend"} {
+		bad := filepath.Join(dir, "bad.yml")
+		if err := os.WriteFile(bad, []byte("trusted_proxies:\n  - \""+entry+"\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(bad); err == nil {
+			t.Errorf("Load() with trusted_proxies entry %q should fail", entry)
+		}
 	}
 }
 

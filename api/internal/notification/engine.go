@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/textproto"
 	"slices"
 	"sort"
 	"strconv"
@@ -52,6 +54,9 @@ type Engine struct {
 	rateLimiter *PerKeyLimiter
 	breakers    map[int64]*breakerEntry
 	breakerMu   sync.Mutex
+	held        map[int64]*heldAlerts // by channel; present while a sender runs
+	waiting     map[int64]int         // alerts per channel that wait for a retry
+	heldMu      sync.Mutex
 	dispatchCh  chan dispatchJob
 	logger      *slog.Logger
 	cfg         Config
@@ -66,6 +71,8 @@ func NewEngine(store Store, cfg Config, logger *slog.Logger) *Engine {
 		backends:    make(map[ChannelType]Notifier),
 		rateLimiter: NewPerKeyLimiter(),
 		breakers:    make(map[int64]*breakerEntry),
+		held:        make(map[int64]*heldAlerts),
+		waiting:     make(map[int64]int),
 		dispatchCh:  make(chan dispatchJob, cfg.DispatchBuffer),
 		logger:      logger.With("component", "notification-engine"),
 		cfg:         cfg,
@@ -396,7 +403,7 @@ func (e *Engine) onFlush(ruleID int64, groupKey string, payload Payload) {
 // goroutine rather than inline, so a slow or failing channel cannot occupy the
 // worker, delay sibling channels in the same job, or — by holding the worker —
 // cause onFlush to drop new alerts at the queue-full arm. The number of these
-// goroutines is bounded by the per-notification rate limiter; on shutdown
+// goroutines is bounded per channel by maxWaitingAlerts; on shutdown
 // e.cancel() aborts their backoff and Shutdown's wg.Wait() drains them.
 func (e *Engine) dispatchWorker(ctx context.Context) {
 	for job := range e.dispatchCh {
@@ -437,16 +444,24 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 	// breaker can accumulate the consecutive failures it needs to trip. Charging
 	// a token per attempt would abandon alerts on low-burst channels (e.g. email,
 	// burst 2) after only two real failures (audit M3).
-	if !e.rateLimiter.Allow(ch.ID, ch.Type) {
-		metrics.NotifSuppressedTotal.WithLabelValues("rate_limit").Inc()
-		metrics.NotifSendAttemptsTotal.WithLabelValues("suppressed").Inc()
-		e.logger.Debug("notification rate limited", "channel_id", ch.ID, "rule_id", rule.ID)
+	//
+	// Summaries and analysis reports come on a schedule, not from a sender, so
+	// alerts must not use up their budget.
+	isAlert := payload.SummaryReport == nil && payload.AnalysisReport == nil
+	if isAlert && !e.rateLimiter.Allow(ch.ID, ch.Type) {
 		reason := "rate limited"
 		e.recordLog(ctx, rule, ch, payload, "suppressed", &reason, SendResult{}, 1)
+		e.hold(ctx, rule, ch, payload, "rate_limit")
 		return errors.New(reason)
 	}
 
 	maxAttempts := len(retrySchedule) + 1
+	waiting := false // in one of the channel's places for alerts that retry
+	defer func() {
+		if waiting {
+			e.stopWaiting(ch.ID)
+		}
+	}()
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if ctx.Err() != nil {
@@ -470,16 +485,7 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 			// uses up a retry step like a failure does: the schedule outlasts
 			// the time the breaker stays open, so an alert that waits is
 			// delivered once the channel is back.
-			logStatus := "failed"
-			if status == attemptSuppressed {
-				logStatus = "suppressed"
-			}
-			reasonStr := ""
-			if result.Error != nil {
-				reasonStr = result.Error.Error()
-			}
-			r := reasonStr
-			e.recordLog(ctx, rule, ch, payload, logStatus, &r, result, attempt)
+			e.recordFailure(ctx, rule, ch, payload, status, result, attempt)
 
 			// The destination refused this payload; resending it would get
 			// the same answer.
@@ -507,6 +513,13 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 					"err", result.Error,
 				)
 				return result.Error
+			}
+
+			if isAlert && attempt == 1 {
+				if waiting = e.startWaiting(ch.ID); !waiting {
+					e.hold(ctx, rule, ch, payload, "retry_queue_full")
+					return result.Error
+				}
 			}
 
 			delay := retrySchedule[attempt-1]
@@ -575,6 +588,49 @@ func (e *Engine) attemptSend(ctx context.Context, rule Rule, ch Channel, payload
 	metrics.NotifSentTotal.WithLabelValues(string(ch.Type), "success").Inc()
 	metrics.NotifSendDuration.Observe(result.Duration.Seconds())
 	return attemptSuccess, result
+}
+
+// recordFailure writes the notification_log row for a failed attempt, and the
+// full error to the server log: every read user can see the row, and the error
+// can name internal hosts and addresses.
+func (e *Engine) recordFailure(ctx context.Context, rule Rule, ch Channel, payload Payload, status attemptStatus, result SendResult, attempt int) {
+	logStatus := "failed"
+	if status == attemptSuppressed {
+		logStatus = "suppressed"
+	}
+	reason := failureReason(result)
+	e.logger.Warn("notification attempt failed",
+		"channel_id", ch.ID, "rule_id", rule.ID, "attempt", attempt, "reason", reason, "err", result.Error)
+	e.recordLog(ctx, rule, ch, payload, logStatus, &reason, result, attempt)
+}
+
+// failureReason describes a failed attempt without naming hosts or addresses.
+func failureReason(result SendResult) string {
+	var (
+		smtpErr *textproto.Error
+		dnsErr  *net.DNSError
+		netErr  net.Error
+		opErr   *net.OpError
+	)
+	err := result.Error
+	switch {
+	case errors.Is(err, gobreaker.ErrOpenState), errors.Is(err, gobreaker.ErrTooManyRequests):
+		return "circuit breaker open"
+	case errors.As(err, &smtpErr):
+		return fmt.Sprintf("mail server answered %d", smtpErr.Code)
+	case result.StatusCode != 0:
+		return fmt.Sprintf("destination answered %d", result.StatusCode)
+	case errors.Is(err, ErrPayloadRejected):
+		return "the template failed on this event"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "timed out"
+	case errors.As(err, &dnsErr):
+		return "host name could not be resolved"
+	case errors.As(err, &opErr):
+		return "connection failed"
+	default:
+		return "delivery failed, see the server log"
+	}
 }
 
 // recordLog writes one notification_log row for a single attempt.

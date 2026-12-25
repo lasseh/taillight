@@ -227,7 +227,8 @@ func TestSuppressor_IndependentFingerprints(t *testing.T) {
 }
 
 // TestSuppressor_FingerprintCapEnforced verifies the per-rule cap prevents
-// unbounded memory growth from too-wide group_by keys. Uses a large coalesce
+// unbounded memory growth from too-wide group_by keys: past it, all new keys
+// share one fingerprint. Uses a large coalesce
 // so timers don't fire and exercise the synchronous-flush path during the
 // test.
 func TestSuppressor_FingerprintCapEnforced(t *testing.T) {
@@ -241,16 +242,48 @@ func TestSuppressor_FingerprintCapEnforced(t *testing.T) {
 		s.Record(1, itoa(i), time.Second, time.Second, coalesce, Payload{})
 	}
 
-	// Beyond the cap — should be silently dropped (no panic, no deadlock).
-	s.Record(1, "overflow", time.Second, time.Second, coalesce, Payload{})
+	s.Record(1, "new-1", time.Second, time.Second, coalesce, Payload{})
+	s.Record(1, "new-2", time.Second, time.Second, coalesce, Payload{})
 
-	// Verify internal count matches the cap, not cap+1.
 	s.mu.Lock()
 	got := s.ruleFingerprintCount[1]
 	s.mu.Unlock()
-	if got != maxFingerprintsPerRule {
-		t.Errorf("fingerprint count = %d, want %d", got, maxFingerprintsPerRule)
+	if got != maxFingerprintsPerRule+1 {
+		t.Errorf("fingerprint count = %d, want %d", got, maxFingerprintsPerRule+1)
 	}
+}
+
+// TestSuppressor_NewGroupsAlertAtCap: at the cap the first new group alerts at
+// once, and the ones after it are counted into a digest.
+func TestSuppressor_NewGroupsAlertAtCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, mu, records := collectFlushes(t)
+		defer s.Stop()
+		for i := range maxFingerprintsPerRule {
+			s.Record(1, itoa(i), time.Hour, time.Hour, 0, Payload{})
+		}
+		mu.Lock()
+		*records = nil
+		mu.Unlock()
+
+		for i := range 3 {
+			s.Record(1, "new-"+itoa(i), time.Minute, time.Minute, 0, Payload{RuleName: itoa(i)})
+		}
+		time.Sleep(time.Minute + time.Second)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(*records) != 2 {
+			t.Fatalf("%d notifications for new groups at the cap, want an alert and a digest", len(*records))
+		}
+		first, digest := (*records)[0], (*records)[1]
+		if first.payload.IsDigest || first.payload.RuleName != "0" || first.groupKey != overflowGroupKey {
+			t.Errorf("first = %+v, want the first event at once", first)
+		}
+		if !digest.payload.IsDigest || digest.payload.EventCount != 2 {
+			t.Errorf("second = %+v, want a digest of 2 events", digest)
+		}
+	})
 }
 
 // TestSuppressor_GlobalFingerprintCeiling verifies the global ceiling bounds
@@ -271,19 +304,20 @@ func TestSuppressor_GlobalFingerprintCeiling(t *testing.T) {
 		}
 	}
 
-	// A fresh rule is nowhere near its per-rule cap, but the global
-	// ceiling must still reject its first fingerprint.
-	s.Record(int64(rules), "overflow", time.Second, time.Second, coalesce, Payload{})
+	// A fresh rule is nowhere near its per-rule cap, but the global ceiling
+	// must still put its new groups under one fingerprint.
+	s.Record(int64(rules), "new-1", time.Second, time.Second, coalesce, Payload{})
+	s.Record(int64(rules), "new-2", time.Second, time.Second, coalesce, Payload{})
 
 	s.mu.Lock()
 	total := len(s.fingerprints)
 	fresh := s.ruleFingerprintCount[int64(rules)]
 	s.mu.Unlock()
-	if total != maxFingerprintsGlobal {
-		t.Errorf("total fingerprints = %d, want %d", total, maxFingerprintsGlobal)
+	if total != maxFingerprintsGlobal+1 {
+		t.Errorf("total fingerprints = %d, want %d", total, maxFingerprintsGlobal+1)
 	}
-	if fresh != 0 {
-		t.Errorf("fresh rule fingerprint count = %d, want 0", fresh)
+	if fresh != 1 {
+		t.Errorf("fresh rule fingerprint count = %d, want 1", fresh)
 	}
 }
 

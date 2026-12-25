@@ -16,13 +16,15 @@ import (
 type AppLogSSEHandler struct {
 	broker   *broker.AppLogBroker
 	store    AppLogStore
+	reads    *ReadLimiter
 	logger   *slog.Logger
 	lifetime time.Duration // 0 → sseMaxLifetime ± sseLifetimeJitter (overridable in tests)
 }
 
-// NewAppLogSSEHandler creates a new AppLogSSEHandler.
-func NewAppLogSSEHandler(b *broker.AppLogBroker, s AppLogStore, l *slog.Logger) *AppLogSSEHandler {
-	return &AppLogSSEHandler{broker: b, store: s, logger: l}
+// NewAppLogSSEHandler creates a new AppLogSSEHandler. reads bounds the backfill
+// queries per client; nil means no limit.
+func NewAppLogSSEHandler(b *broker.AppLogBroker, s AppLogStore, reads *ReadLimiter, l *slog.Logger) *AppLogSSEHandler {
+	return &AppLogSSEHandler{broker: b, store: s, reads: reads, logger: l}
 }
 
 // Stream handles GET /api/v1/applog/stream.
@@ -73,6 +75,7 @@ func (h *AppLogSSEHandler) Stream(w http.ResponseWriter, r *http.Request) {
 		label:    "applog",
 		eventID:  func(e model.AppLogEvent) int64 { return e.ID },
 		logger:   logger,
+		reads:    h.reads,
 		lifetime: h.lifetime,
 		since: func(ctx context.Context, f model.AppLogFilter, sinceID int64, limit int) ([]model.AppLogEvent, error) {
 			f.From = searchBackfillFrom(f.Search, f.From, f.To)

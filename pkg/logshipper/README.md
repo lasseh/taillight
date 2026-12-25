@@ -195,7 +195,8 @@ the ones it can so a single oversized entry never sinks a whole batch:
   is shortened from the front and marked with a leading `…`, so the file
   name and line stay.
 - **`msg` and `timestamp` are required.** An empty message ships as `(empty)`
-  and a record with a zero time is stamped with the current time.
+  and a record with a zero time, or one outside UTC years 1 to 9998, is
+  stamped with the current time.
 - **`Service` is required.** `New` returns an error if `Config.Service` is
   empty, since every shipped entry would be rejected.
 - **`Host` is required.** It defaults to `os.Hostname()`; `New` returns an

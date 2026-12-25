@@ -226,10 +226,12 @@ Channel reads and create/update responses show secret config values as `********
 
 ### Per-channel protections (automatic)
 
-- **Rate limit** — token bucket per channel (Slack 1/s burst 3, Webhook and Email 5/s burst 10, ntfy similar). Stops one noisy rule from saturating a channel. Rate-limited alerts are logged with `status=suppressed reason=rate_limit`.
+- **Rate limit** — token bucket per channel (Slack 1/s burst 3, Webhook and ntfy 5/s burst 10, Email 1/min burst 2). Stops one noisy rule from saturating a channel. An alert over the limit is logged as `suppressed`, reason `rate limited`, and held. Once a minute the channel sends its held alerts as one message, which says how many there are, names up to 20 of their groups and shows the latest event. Scheduled summaries and analysis reports have no limit, so alerts cannot crowd them out.
 - **Circuit breaker** — after 5 consecutive failures the channel is short-circuited for 60s. Half-opens for a couple of probes, then either closes on success or stays open. An alert that meets an open breaker is logged as `suppressed` for that attempt and waits for its next retry.
-- **Bounded delivery retry** — on failure, or while the breaker is open, the worker retries on a `5s → 30s → 2m → 10m` schedule before giving up. Covers Slack / webhook outages of up to about 12 minutes. Retries are in-memory and lost on restart.
+- **Bounded delivery retry** — on failure, or while the breaker is open, the worker retries on a `5s → 30s → 2m → 10m` schedule before giving up. Covers Slack / webhook outages of up to about 12 minutes. At most 20 alerts per channel wait for their own retry. The rest are held and sent as one message, tried once a minute until the channel works again. Retries and held alerts are in memory and lost on restart.
 - **Refused content** — when Slack, a webhook or ntfy answers 400, 413 or 422, an SMTP server answers the end of a message with a 5xx code, or a webhook's custom template fails on the event's fields, that one notification is refused. It is logged as `failed` once, is not retried, and does not count toward the circuit breaker. 401, 403, 404, 408, 429 and 5xx HTTP answers, SMTP connection, auth and recipient errors, 4xx SMTP answers and a template that does not parse still count as channel failures.
+
+- **Reasons in the log** — a failed attempt shows a general reason, such as `connection failed` or `mail server answered 550`. The full error, which can name internal hosts, is in the server log.
 
 ### Testing a channel
 
@@ -359,12 +361,12 @@ curl -s -X POST http://localhost:8080/api/v1/notifications/rules \
 
 If you run Prometheus / Grafana against Taillight, these are the counters that matter:
 
-- `taillight_notif_rules_evaluated_total` — every rule × event check. Proxy for load.
-- `taillight_notif_rules_matched_total` — how many of those checks matched.
-- `taillight_notif_sent_total{channel_type,status}` — success / failure per backend.
-- `taillight_notif_send_attempts_total{outcome}` — distinguishes first-try success from retry-success and retry-exhausted.
-- `taillight_notif_suppressed_total{reason}` — dropped by rate limit, a circuit breaker still open at the last retry, or a full in-memory dispatch queue.
-- `taillight_notif_fingerprints_dropped_total` — hit the 10 000-fingerprints-per-rule cap. Almost always means a too-wide `group_by` (e.g. grouping by a unique ID). Narrow the grouping.
+- `taillight_notification_rules_evaluated_total` — every rule × event check. Proxy for load.
+- `taillight_notification_rules_matched_total` — how many of those checks matched.
+- `taillight_notification_sent_total{channel_type,status}` — success / failure per backend.
+- `taillight_notification_send_attempts_total{outcome}` — distinguishes first-try success from retry-success and retry-exhausted.
+- `taillight_notification_suppressed_total{reason}` — `rate_limit` and `retry_queue_full` are held and sent together later; `circuit_breaker` (still open at the last retry) and `queue_full` (the in-memory dispatch queue) are dropped.
+- `taillight_notification_fingerprints_dropped_total` — events of new groups while a rule tracks 10 000 groups, or all rules together 50 000. They share one group per rule, which alerts once and then sends digests. Almost always means a too-wide `group_by` (e.g. grouping by a unique ID). Narrow the grouping.
 
 The **Notifications → Log** UI shows the same data per-send, with the rendered payload — useful when an alert "didn't arrive" and you need to confirm whether it was suppressed, sent, or failed.
 
@@ -389,7 +391,7 @@ The **Notifications → Log** UI shows the same data per-send, with the rendered
 ### Not enough alerts (digests silent when you expect them)
 
 - **A digest fires only if events accumulated during silence.** Zero events in the window → no digest, fingerprint closes, next event is immediate. This is working as designed.
-- **Fingerprint cap.** If `fingerprints_dropped_total` is climbing, the rule's `group_by` is too specific (e.g. includes a request ID). Unique groups pile up to 10 000 per rule, then new ones are dropped. Narrow the grouping.
+- **Fingerprint cap.** If `fingerprints_dropped_total` is climbing, the rule's `group_by` is too specific (e.g. includes a request ID). Unique groups pile up to 10 000 per rule (50 000 for all rules), then new ones share a single group, with one alert and then digests. Narrow the grouping.
 
 ### Quick symptom table
 

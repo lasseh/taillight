@@ -99,7 +99,7 @@ The applog pipeline uses HTTP ingest instead of rsyslog, and broadcasts in-proce
 
 1. **HTTP POST ingest** -- Applications send batches of log entries to `POST /api/v1/applog/ingest` with a JSON body (`{"logs": [...]}`). The endpoint requires an API key with `ingest` scope.
 
-2. **Validation** -- `handler.AppLogIngestHandler.Ingest` (`internal/handler/applog_ingest.go`) enforces limits: max 1000 entries per batch, 5 MB body, 64 KB per message and per attrs blob, 128 chars per service/component, 256 chars per host/source. Log levels are normalized to the five canonical levels; common aliases (TRACE, NOTICE, WARNING, ERR, CRITICAL, CRIT, EMERG, ALERT, SEVERE, PANIC, and the single-letter glog prefixes) map onto them, see `model.AppLogLevelAliasNames`.
+2. **Validation** -- `handler.AppLogIngestHandler.Ingest` (`internal/handler/applog_ingest.go`) enforces limits: max 1000 entries per batch, 5 MB body, 64 KB per message, 64 KB per attrs blob (larger ones are stored as `_attrs_dropped_bytes`), 128 chars per service/component, 256 chars per host/source. Log levels are normalized to the five canonical levels; common aliases (TRACE, NOTICE, WARNING, ERR, CRITICAL, CRIT, EMERG, ALERT, SEVERE, PANIC, and the single-letter glog prefixes) map onto them, see `model.AppLogLevelAliasNames`.
 
 3. **Server-captured metadata** -- The handler stamps `source_ip` (the resolved client IP) and `api_key_id` (the authenticating key) onto each row. Both come from the request context, never the body, so shippers cannot spoof them.
 
@@ -129,7 +129,7 @@ The server uses `go-chi/chi/v5` as its router, configured in `setupRouter` (`cmd
 | `middleware.Recoverer` | Catches panics, returns 500 |
 | `handler.SecurityHeaders` | CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, HSTS |
 | `cors.Handler` | CORS with configurable allowed origins |
-| `auth.DenyWrites` | Demo mode only: non-GET requests return 403 (ingest exempt from private IPs) |
+| `auth.DenyWrites` | Demo mode only: non-GET requests return 403 (ingest exempt from private IPs, unless the request came through a reverse proxy) |
 
 **Route groups by auth scope:**
 
@@ -203,13 +203,13 @@ The Listener deliberately has no storage-agnostic port — it is Postgres-bound 
 - A clean fingerprint fires **immediately** (or after an optional sub-second `coalesce` window that batches a first-alert flood into one message with a real count)
 - Further matches during the **silence window** (default 5m) only increment a counter; when the window closes, one **digest** ("N more events in the last window") is emitted and the silence window grows linearly (default cap 15m)
 - A fully quiet window closes the fingerprint — the next match fires immediately again
-- Memory is bounded: 10,000 fingerprints per rule, 50,000 globally, and per-fingerprint retained payloads are trimmed (attrs dropped, message capped at 4 KB)
+- Memory is bounded: 10,000 fingerprints per rule, 50,000 globally (past that, a rule's new groups share one fingerprint), and per-fingerprint retained payloads are trimmed (attrs dropped, message capped at 4 KB)
 
 **Dispatch pipeline:**
 
 1. A flush resolves the rule -> channels mapping and enqueues a `dispatchJob`
 2. Worker goroutines (default 4) process jobs from a buffered channel (default 1024)
-3. Each channel delivery passes a per-channel-type token-bucket rate limiter and a per-channel circuit breaker, then sends with a 10s timeout and bounded retry (`5s → 30s → 2m → 10m`)
+3. Each channel delivery passes a per-channel-type token-bucket rate limiter and a per-channel circuit breaker, then sends with a 10s timeout and bounded retry (`5s → 30s → 2m → 10m`). Alerts over the limit, and those past 20 waiting retries on a channel, are held and sent as one message a minute (`held.go`). Summaries and analysis reports skip the limiter
 4. Every outcome (sent/suppressed/failed) is written to the `notification_log` audit table
 
 **Circuit breakers** (per channel, via `sony/gobreaker/v2`): open after 5 consecutive failures, allow 2 half-open probes, reset after 60s.
@@ -256,7 +256,7 @@ Authentication is handled by `internal/auth/middleware.go`:
 
 **Two auth mechanisms:**
 
-1. **Session cookies** -- `tl_session` cookie contains a random token. The SHA-256 hash is stored in the `sessions` table. Sessions of local accounts live 30 days; LDAP and OIDC sessions live 12 hours, so access the directory withdraws ends within that time. Sessions are pruned to the 10 most recent per user, and expired rows are cleaned every 15 minutes.
+1. **Session cookies** -- `tl_session` cookie contains a random token. The SHA-256 hash is stored in the `sessions` table. Sessions of local accounts live 30 days; LDAP and OIDC sessions live 12 hours, so access the directory withdraws ends within that time. An admin-scope API key of an LDAP or OIDC account works for 30 days after its owner's last login. Sessions are pruned to the 10 most recent per user, and expired rows are cleaned every 15 minutes.
 2. **API keys** -- `Authorization: Bearer tl_...` header. Keys are 43 base62 characters with a `tl_` prefix. The SHA-256 hash is stored in `api_keys`. Keys carry scopes (`read`, `ingest`, `admin`).
 
 **Middleware chain:**
@@ -359,14 +359,7 @@ CREATE TABLE applog_events (
     attrs         JSONB,
     msg_pattern   TEXT        NOT NULL DEFAULT '',
     source_ip     INET,           -- captured by the ingest handler, not the client
-    api_key_id    UUID,           -- ID of the API key that authenticated the batch
-    search_vector tsvector GENERATED ALWAYS AS (
-        to_tsvector('simple', coalesce(service,'') || ' ' ||
-                              coalesce(component,'') || ' ' ||
-                              coalesce(host,'') || ' ' ||
-                              coalesce(msg,'') || ' ' ||
-                              coalesce(attrs::text,''))
-    ) STORED
+    api_key_id    UUID            -- ID of the API key that authenticated the batch
 );
 ```
 
@@ -390,8 +383,6 @@ CREATE TABLE applog_events (
 | `idx_applog_service_received` | `(service, received_at DESC)` | Service filter |
 | `idx_applog_level_received` | `(level, received_at DESC)` | Level filter |
 | `idx_applog_host_received` | `(host, received_at DESC)` | Host filter |
-
-`search_vector` is unused since search moved to substring matching (migration 000031).
 
 **Triggers:** `trg_applog_meta_cache` (service/component/host upsert) and `trg_applog_msg_pattern`. The continuous aggregate `applog_summary_hourly` buckets counts by hour × service × level.
 
@@ -632,8 +623,7 @@ The router's `beforeEach` hook redirects unauthenticated users to `/login` unles
 
 - **Cursor pagination** -- Keyset pagination using `(received_at, id) < (?, ?)` tuple comparison avoids OFFSET performance degradation on large tables.
 - **Compound indexes** -- Every filter column has a compound index with `received_at DESC` to enable sort elimination and index-only scans.
-- **Trigram search** -- `pg_trgm` GIN indexes on `message` enable efficient `ILIKE '%term%'` substring search without sequential scans.
-- **Full-text search** -- Applog events use a stored `tsvector` column with a GIN index for full-text search across service, component, host, message, and attrs.
+- **Trigram search** -- `pg_trgm` GIN indexes on `message` enable efficient `ILIKE '%term%'` substring search on srvlog and netlog without sequential scans. Applog search uses the same `ILIKE` without an index.
 - **Columnstore** -- Chunks older than 1 day are converted to columnar storage, reducing storage footprint.
 - **Meta caches** -- Instead of `SELECT DISTINCT` (which scans entire hypertables), trigger-maintained cache tables provide O(1) lookups for filter dropdown values.
 - **Pre-computed msg_pattern** -- Top-message aggregation groups by a trigger-computed normalized pattern instead of regexing at query time.
@@ -682,7 +672,7 @@ A read or ingest key reaches no account write: it cannot change its owner's emai
 
 ### Client IP & Trusted Proxies
 
-Client IPs feed the login rate limiter, applog `source_ip` attribution, the demo-mode write gate, and the per-client SSE cap. Resolution is spoof-resistant: with no proxy, only the TCP peer is trusted; behind a proxy, set `real_ip_header` (e.g. `X-Real-IP`) and list the proxy addresses in `trusted_proxies` so the header is honored only from those peers.
+Client IPs feed the login rate limiter, applog `source_ip` attribution, the demo-mode write gate, and the per-client SSE cap. Resolution is spoof-resistant: with no proxy, only the TCP peer is trusted; behind a proxy, set `real_ip_header` (e.g. `X-Real-IP`) and list the proxies in `trusted_proxies`, by address or host name, so the header is honored only from those peers. Names are looked up every 10 seconds. `.env.example` trusts the bundled `frontend` service.
 
 ### CORS
 
@@ -715,7 +705,7 @@ The frontend's nginx serves its own header set plus a report-only CSP (see Deplo
 
 ### Demo Mode
 
-`demo_mode: true` makes the API read-only: every non-GET request returns 403, except the ingest endpoint from private/loopback addresses (so the demo's loadgen containers keep working while the internet cannot write).
+`demo_mode: true` makes the API read-only: every non-GET request returns 403, except the ingest endpoint from private/loopback addresses without an `X-Real-IP` header (so the demo's loadgen containers keep working while the internet cannot write).
 
 ### Rate Limiting (nginx)
 

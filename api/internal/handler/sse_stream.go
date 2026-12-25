@@ -116,6 +116,7 @@ type sseStreamer[E any, F interface{ Matches(E) bool }] struct {
 	label   string // SSE event name, e.g. "srvlog"
 	eventID func(E) int64
 	logger  *slog.Logger
+	reads   *ReadLimiter // bounds the backfill queries per client; nil → no limit
 
 	// since returns events with ID > sinceID in chronological (ASC) order.
 	since func(ctx context.Context, f F, sinceID int64, limit int) ([]E, error)
@@ -192,7 +193,7 @@ func (s sseStreamer[E, F]) run(ctx context.Context, sink sseSink, filter F, last
 	// before-bytes error contract above (audit N4).
 	sink.flush()
 
-	backfilled := s.backfill(ctx, sink, filter, lastEventID)
+	backfilled := s.backfill(ctx, sink, filter, lastEventID, clientKey)
 
 	heartbeat := time.NewTicker(s.heartbeatPeriod())
 	defer heartbeat.Stop()
@@ -265,21 +266,34 @@ func (s sseStreamer[E, F]) drain(sink sseSink, sub *broker.Subscription[F], back
 	sink.flush()
 }
 
+// limited runs a backfill query while it holds one of the client's read slots.
+func (s sseStreamer[E, F]) limited(ctx context.Context, clientKey string, query func() ([]E, error)) ([]E, error) {
+	release, err := s.reads.acquire(ctx, clientKey)
+	if err != nil {
+		return nil, fmt.Errorf("wait for a read slot: %w", err)
+	}
+	defer release()
+	return query()
+}
+
 // backfill sends recent events (or events since lastEventID) to a newly
 // connected client and returns the IDs it sent, so the live loop skips those
 // and only those. Events reach the broker out of ID order, so a live event
 // below the highest backfilled ID, or below lastEventID, can still be new to
 // the client. The query runs under its own deadline; a cancel is told apart
 // from a failed query by the request context ctx, so a resume that runs out of
-// time still gets its resync.
-func (s sseStreamer[E, F]) backfill(ctx context.Context, sink sseSink, filter F, lastEventID int64) map[int64]struct{} {
+// time still gets its resync. The wait for a read slot counts against the
+// deadline too, and the slot is free again before anything is written.
+func (s sseStreamer[E, F]) backfill(ctx context.Context, sink sseSink, filter F, lastEventID int64, clientKey string) map[int64]struct{} {
 	queryCtx, cancel := context.WithTimeout(ctx, s.backfillDeadline())
 	defer cancel()
 
 	if lastEventID > 0 {
 		// Resume from where the client left off. The one extra row shows
 		// whether the backfill reaches the live stream.
-		events, err := s.since(queryCtx, filter, lastEventID, sseBackfillLimit+1)
+		events, err := s.limited(queryCtx, clientKey, func() ([]E, error) {
+			return s.since(queryCtx, filter, lastEventID, sseBackfillLimit+1)
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				s.logger.Debug(s.label+" backfill canceled", "last_event_id", lastEventID, "err", err)
@@ -324,7 +338,9 @@ func (s sseStreamer[E, F]) backfill(ctx context.Context, sink sseSink, filter F,
 	}
 
 	// Default: send recent matching events.
-	recent, err := s.recent(queryCtx, filter, sseBackfillLimit)
+	recent, err := s.limited(queryCtx, clientKey, func() ([]E, error) {
+		return s.recent(queryCtx, filter, sseBackfillLimit)
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			s.logger.Debug(s.label+" backfill canceled", "err", err)

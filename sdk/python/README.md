@@ -48,7 +48,8 @@ ones it can so a single oversized entry never sinks a whole batch:
   client-side (marked with `…[truncated]`) instead of the server rejecting
   the batch.
 - **Attrs are capped at 64 KB** — larger ones are replaced by
-  `_attrs_dropped_bytes`. A traceback is kept, cut to its last 32 KB.
+  `_attrs_dropped_bytes`. A traceback is kept, cut to its last 32 KB, or less if it is
+  mostly characters that JSON escapes.
 - **Batches are capped at 1000 entries per request** — a larger `batch_size`
   is lowered to 1000 (the default is 100).
 

@@ -271,7 +271,7 @@ The subscription is created **before** the backfill query. This is critical: if 
 
 The backfill logic handles two cases:
 
-**With `Last-Event-ID`** (client reconnecting): Queries `List*Since(sinceID, limit=101)` to fetch events after the last one the client received, and sends at most 100. Results are already in chronological order (ASC). Live delivery starts at the new subscription, so when the 101st row exists (or the query fails) the events in between would be skipped silently: the streamer sends an `event: resync` frame (no id, empty data) after the backfill, and the SPA reloads history from REST.
+**With `Last-Event-ID`** (client reconnecting): Queries `List*Since(sinceID, limit=101)` to fetch events after the last one the client received, and sends at most 100. Results are already in chronological order (ASC). Live delivery starts at the new subscription, so when the 101st row exists (or the query fails, or gets none of the user's read slots in time) the events in between would be skipped silently: the streamer sends an `event: resync` frame (no id, empty data) after the backfill, and the SPA reloads history from REST.
 
 **Without `Last-Event-ID`** (fresh connection): Queries the most recent 100 matching events, then sends them oldest-first by iterating in reverse.
 
@@ -440,7 +440,7 @@ func GenerateAPIKey() (fullKey, hash, prefix string, err error) {
 
 The full key is shown once at creation time. The database stores only the SHA-256 hash and a 10-character display prefix for identification.
 
-API keys have scopes (`read`, `ingest`, `admin`), optional expiration, and can be revoked. `last_used_at` is touched asynchronously via the same touch worker. Keys are minted through `POST /auth/keys` from a session only (`RequireSession`), or with the `taillight apikey` CLI; a key cannot mint another key, so revoking or expiring a key leaves no child key behind. User management and password changes are session-only for the same reason.
+API keys have scopes (`read`, `ingest`, `admin`), optional expiration, and can be revoked. An admin-scope key of an LDAP or OIDC account answers 401 when its owner has not logged in for 30 days (`externalAdminKeyDays`), because the directory is asked only at login; the next login makes it work again. Read and ingest keys are not affected. `last_used_at` is touched asynchronously via the same touch worker. Keys are minted through `POST /auth/keys` from a session only (`RequireSession`), or with the `taillight apikey` CLI; a key cannot mint another key, so revoking or expiring a key leaves no child key behind. User management and password changes are session-only for the same reason.
 
 ### LDAP authentication (optional)
 
@@ -450,7 +450,7 @@ When `ldap.enabled` is set, `internal/ldap` verifies logins against a directory 
 2. Search for the user under `user_search_base` with `user_filter` (the `%s` placeholder receives the escaped username).
 3. Bind as the found user with the supplied password.
 4. Map the user's groups through `group_role_map` (full DN or bare CN): `admin` grants is_admin, any other value authorizes a regular user, and a user in **no** mapped group is denied (`ErrNotAuthorized`). Because that denial comes only after the password bind in step 3 succeeded, login then calls `RevokeLDAPUser`: in one transaction it clears is_admin on the user's LDAP row, revoking its admin-scope API keys, and deletes its sessions. A wrong password (`ErrInvalidPassword`) or unknown user (`ErrUserNotFound`) needs no password to produce and changes nothing.
-5. Upsert the user locally (`UpsertLDAPUser`, `auth_source='ldap'`) so sessions and API keys work as they do for local users, except that the session lasts 12 hours. A login that changes is_admin from true to false revokes the user's admin-scope API keys in the same transaction. A login that takes over a same-name local or OIDC row ends that row's sessions and API keys, and `CreateSession` and `CreateAPIKey` insert only while the row still has the `auth_source` the caller authenticated with, so a request already in flight leaves nothing behind either.
+5. Upsert the user locally (`UpsertLDAPUser`, `auth_source='ldap'`) so sessions and API keys work as they do for local users, except that the session lasts 12 hours. A login that changes is_admin from true to false revokes the user's admin-scope API keys in the same transaction. A login that takes over a same-name local or OIDC row ends that row's sessions and API keys, and `CreateSession` and `CreateAPIKey` insert only while the account is active and has the `auth_source` and password hash the caller authenticated with, so a request already in flight leaves nothing behind either.
 
 ### OIDC single sign-on (optional)
 
@@ -610,7 +610,7 @@ var allowedMetaColumns = map[string]struct{}{
 }
 ```
 
-A list holds at most 10,000 values: the most recently seen ones, returned in alphabetical order. `last_seen_at` is refreshed at most once an hour per value, so a device that keeps logging is back in the list within about an hour of a burst of new names. A `search` looks through every cached value instead.
+A list holds the 10,000 values seen most recently and the 5,000 known longest (`first_seen_at`), in alphabetical order. A burst of new names is always the most recent, so the second group keeps the devices that were there before it. `last_seen_at` is refreshed at most once an hour per value. A `search` looks through every cached value instead.
 
 ### Batch queries for summaries
 
@@ -671,8 +671,8 @@ The `path` label uses the chi route pattern (e.g., `/api/v1/srvlog/{id}`) rather
 - `notification_dispatched_total` / `notification_dispatch_queue_length`
 - `notification_sent_total{channel_type, status}` / `notification_send_duration_seconds`
 - `notification_send_attempts_total` -- individual attempts including retries
-- `notification_suppressed_total{reason}` -- silence window / rate limit / breaker
-- `notification_fingerprints_dropped_total` -- suppressor cap hit (per-rule 10k / global 50k)
+- `notification_suppressed_total{reason}` -- rate limit / retry queue full (both held and sent together) / breaker / dispatch queue full
+- `notification_fingerprints_dropped_total` -- events counted under the rule's shared group at the suppressor cap (per-rule 10k / global 50k)
 - `notification_breaker_state{channel_id, channel_name}` / `notification_breaker_transitions_total{channel_id, channel_name, to}`
 
 ### Snapshot API

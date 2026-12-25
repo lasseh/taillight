@@ -117,7 +117,7 @@ func (s *backfillFilterStore) ListSrvlogs(_ context.Context, f model.SrvlogFilte
 func TestStreamSearchBackfillHasWindow(t *testing.T) {
 	logger := testLogger()
 	store := &backfillFilterStore{got: make(chan model.SrvlogFilter, 1)}
-	h := NewSrvlogSSEHandler(broker.NewSrvlogBroker(logger), store, markRules(), logger)
+	h := NewSrvlogSSEHandler(broker.NewSrvlogBroker(logger), store, markRules(), nil, logger)
 	srv := httptest.NewServer(http.HandlerFunc(h.Stream))
 	defer srv.Close()
 

@@ -162,8 +162,8 @@ func TestComposeAPIEnvironmentCoversDocumentedEnvVars(t *testing.T) {
 }
 
 // TestComposeAPIEnvironmentReachesLoad renders services.api.environment from
-// .env.example and loads config under it. The example files load as shipped,
-// an empty proxy setting leaves the config file value in force, a set one
+// .env.example and loads config under it. The example files as shipped trust
+// the frontend service, whose nginx sets the header, an empty proxy setting leaves the config file value in force, a set one
 // reaches the config, a header set without proxies stops startup, and
 // TRUSTED_PROXIES splits on spaces, not commas.
 func TestComposeAPIEnvironmentReachesLoad(t *testing.T) {
@@ -178,14 +178,18 @@ func TestComposeAPIEnvironmentReachesLoad(t *testing.T) {
 		yml         string
 		wantHeader  string
 		wantProxies []netip.Prefix
+		wantHosts   []string
 		wantErr     bool
 	}{
 		{
-			name: "example files as shipped",
-			yml:  string(example),
+			name:       "example files as shipped",
+			yml:        string(example),
+			wantHeader: "X-Real-IP",
+			wantHosts:  []string{"frontend"},
 		},
 		{
 			name:        "empty proxy settings keep the file values",
+			set:         map[string]string{"REAL_IP_HEADER": "", "TRUSTED_PROXIES": ""},
 			yml:         proxyYML,
 			wantHeader:  "X-Forwarded-For",
 			wantProxies: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16")},
@@ -199,7 +203,7 @@ func TestComposeAPIEnvironmentReachesLoad(t *testing.T) {
 		},
 		{
 			name:    "header set in .env without proxies stops startup",
-			set:     map[string]string{"REAL_IP_HEADER": "X-Real-IP"},
+			set:     map[string]string{"REAL_IP_HEADER": "X-Real-IP", "TRUSTED_PROXIES": ""},
 			yml:     string(example),
 			wantErr: true,
 		},
@@ -239,6 +243,9 @@ func TestComposeAPIEnvironmentReachesLoad(t *testing.T) {
 			}
 			if !slices.Equal(cfg.TrustedProxies, tt.wantProxies) {
 				t.Errorf("TrustedProxies = %v, want %v", cfg.TrustedProxies, tt.wantProxies)
+			}
+			if !slices.Equal(cfg.TrustedProxyHosts, tt.wantHosts) {
+				t.Errorf("TrustedProxyHosts = %v, want %v", cfg.TrustedProxyHosts, tt.wantHosts)
 			}
 		})
 	}

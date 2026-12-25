@@ -68,7 +68,7 @@ const (
 	clusterWindowMin = 5
 
 	// newMsgIDLimit caps the new signatures rendered into the prompt. The
-	// store returns every one, and a busy netlog day has hundreds: at about
+	// store returns up to 10000, and a busy netlog day has hundreds: at about
 	// 150 tokens each they alone outgrew a 32768-token context, and Ollama
 	// then dropped the start of the prompt, system message included.
 	newMsgIDLimit = 20

@@ -6,6 +6,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +87,29 @@ func TestLogshipperContract(t *testing.T) {
 				}
 			},
 			wantStored: 1,
+		},
+		{
+			name: "record time the API refuses",
+			log: func(t *testing.T, h *logshipper.Handler) {
+				for _, year := range []int{-1, 9999, 20000} {
+					ts := time.Date(year, 6, 1, 0, 0, 0, 0, time.UTC)
+					if err := h.Handle(context.Background(), slog.NewRecord(ts, slog.LevelInfo, "odd time", 0)); err != nil {
+						t.Fatalf("Handle: %v", err)
+					}
+				}
+			},
+			wantStored: 3,
+		},
+		{
+			// Handle sends it: only the API counts the printed length.
+			name: "number the database cannot store",
+			log: func(_ *testing.T, h *logshipper.Handler) {
+				logger := slog.New(h)
+				logger.Info("good")
+				logger.Info("odd", "n", json.Number("1e131071"))
+				logger.Info("good")
+			},
+			wantStored: 3,
 		},
 		{
 			name:       "attr named source",

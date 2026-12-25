@@ -198,14 +198,14 @@ func TestIntegration_UserManagementNeedsAdminSession(t *testing.T) {
 // TestIntegration_UserChangesOwnPassword verifies on the production router
 // that a non-admin changes their own password and nobody else's.
 func TestIntegration_UserChangesOwnPassword(t *testing.T) {
-	router, _, authStore := authTestRouter(t, nil)
+	router, pool, authStore := authTestRouter(t, nil)
 	hash, err := auth.HashPassword("old-password")
 	if err != nil {
 		t.Fatalf("HashPassword: %v", err)
 	}
 	bob, session := storeSession(t, authStore, "bob", false)
-	if err := authStore.UpdatePassword(context.Background(), bob.ID.Bytes, hash); err != nil {
-		t.Fatalf("UpdatePassword: %v", err)
+	if _, err := pool.Exec(context.Background(), `UPDATE users SET password_hash = $2 WHERE id = $1`, bob.ID, hash); err != nil {
+		t.Fatalf("set password: %v", err)
 	}
 	path := "/api/v1/auth/users/" + uuidString(bob) + "/password"
 
@@ -221,6 +221,9 @@ func TestIntegration_UserChangesOwnPassword(t *testing.T) {
 	}
 	if err := auth.CheckPassword("new-password", u.PasswordHash); err != nil {
 		t.Errorf("new password does not match the stored hash: %v", err)
+	}
+	if rec := call(t, router, http.MethodGet, "/api/v1/auth/me", "", "", session); rec.Code != http.StatusUnauthorized {
+		t.Errorf("session after the change = %d, want 401", rec.Code)
 	}
 }
 

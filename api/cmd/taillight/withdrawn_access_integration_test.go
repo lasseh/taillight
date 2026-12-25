@@ -224,3 +224,44 @@ func TestIntegration_DirectoryRefusalEndsSession(t *testing.T) {
 		t.Errorf("after directory refusal: admin key POST /mute-rules = %d, want 401 (revoked)", rec.Code)
 	}
 }
+
+// TestIntegration_AdminKeyNeedsRecentDirectoryLogin verifies that an LDAP
+// admin's admin key stops 30 days after their last login and works again once
+// they log in, while their read key and a local admin's key go on.
+func TestIntegration_AdminKeyNeedsRecentDirectoryLogin(t *testing.T) {
+	dir := &fakeDirectory{isAdmin: true}
+	router, pool, _ := authTestRouter(t, dir)
+	const username = "frank"
+	ctx := context.Background()
+
+	session := sessionFrom(t, passwordLogin(t, router, username))
+	adminKey := mintKey(t, router, session, `["admin"]`)
+	readKey := mintKey(t, router, session, `["read"]`)
+	check := func(when string, wantAdmin int) {
+		t.Helper()
+		if rec := call(t, router, http.MethodPost, "/api/v1/mute-rules", muteRuleBody, adminKey, nil); rec.Code != wantAdmin {
+			t.Errorf("%s: admin key POST /mute-rules = %d, want %d", when, rec.Code, wantAdmin)
+		}
+		if rec := call(t, router, http.MethodGet, "/api/v1/auth/me", "", readKey, nil); rec.Code != http.StatusOK {
+			t.Errorf("%s: read key GET /auth/me = %d, want 200", when, rec.Code)
+		}
+	}
+	age := func(days int, source string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE users SET last_login_at = now() - make_interval(days => $2), auth_source = $3
+			WHERE username = $1`, username, days, source); err != nil {
+			t.Fatalf("age last login: %v", err)
+		}
+	}
+
+	check("just logged in", http.StatusCreated)
+	age(29, "ldap")
+	check("29 days after the login", http.StatusCreated)
+	age(31, "ldap")
+	check("31 days after the login", http.StatusUnauthorized)
+	age(31, "local")
+	check("31 days, local account", http.StatusCreated)
+	age(31, "ldap")
+	sessionFrom(t, passwordLogin(t, router, username))
+	check("logged in again", http.StatusCreated)
+}

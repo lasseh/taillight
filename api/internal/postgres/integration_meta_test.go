@@ -91,9 +91,9 @@ func metaLists(store *Store, feed string) map[string]func(context.Context, strin
 
 // TestIntegration_MetaSearchAndPruneAfterFlood logs more than metaLimit names
 // that sort ahead of a real value and contain it, after the real value was
-// last seen: the default lists leave the real value out, and a search for it
-// returns it first. The next event of the real value brings it back. Once the
-// flood's events have aged out, the prune removes the flood names.
+// last seen: the default lists still hold the real value, which was known
+// first, and a search for it returns it first. A name first logged after the
+// flood is listed too. Once the flood's events have aged out, the prune removes the flood names.
 func TestIntegration_MetaSearchAndPruneAfterFlood(t *testing.T) {
 	pool := testPool(t)
 	store := NewStore(pool)
@@ -122,9 +122,12 @@ func TestIntegration_MetaSearchAndPruneAfterFlood(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				if len(all) != metaLimit || slices.Contains(all, realName) {
-					t.Errorf("%s during the flood: %d names, real listed %v; want %d without it",
-						name, len(all), slices.Contains(all, realName), metaLimit)
+				if !slices.Contains(all, realName) || !slices.IsSorted(all) {
+					t.Errorf("%s during the flood: %d names, real listed %v, sorted %v; want it listed, sorted",
+						name, len(all), slices.Contains(all, realName), slices.IsSorted(all))
+				}
+				if len(all) > metaLimit+metaKnownLimit {
+					t.Errorf("%s during the flood: %d names, want at most %d", name, len(all), metaLimit+metaKnownLimit)
 				}
 				for _, q := range []string{realName, "ZZ-CORE-1"} {
 					got, err := list(ctx, q)
@@ -143,15 +146,18 @@ func TestIntegration_MetaSearchAndPruneAfterFlood(t *testing.T) {
 
 			// A minute ahead, so clock skew against the database cannot rank
 			// it below the flood.
-			logReal(time.Now().Add(time.Minute))
+			const newName = "zz-new-1"
+			if _, err := pool.Exec(ctx, f.insert, time.Now().Add(time.Minute).UTC(), newName); err != nil {
+				t.Fatalf("log new name: %v", err)
+			}
 			for name, list := range lists {
 				all, err := list(ctx, "")
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				if len(all) != metaLimit || !slices.Contains(all, realName) || !slices.IsSorted(all) {
-					t.Errorf("%s after the real value logged again: %d names, real listed %v, sorted %v; want %d, sorted, with it",
-						name, len(all), slices.Contains(all, realName), slices.IsSorted(all), metaLimit)
+				if !slices.Contains(all, realName) || !slices.Contains(all, newName) {
+					t.Errorf("%s after a new name logged: real listed %v, new listed %v; want both",
+						name, slices.Contains(all, realName), slices.Contains(all, newName))
 				}
 			}
 
@@ -191,8 +197,8 @@ func TestIntegration_MetaSearchAndPruneAfterFlood(t *testing.T) {
 	}
 }
 
-// TestIntegration_MetaRecencyIndex checks that an index serves the default
-// lists' order. With sorting disabled the planner takes any plan without a
+// TestIntegration_MetaRecencyIndex checks that indexes serve the two orders
+// the default lists pick by. With sorting disabled the planner takes any plan without a
 // sort, so the result does not depend on the table's size.
 func TestIntegration_MetaRecencyIndex(t *testing.T) {
 	pool := testPool(t)
@@ -209,8 +215,8 @@ func TestIntegration_MetaRecencyIndex(t *testing.T) {
 			}
 			from, _, args := metaPick(f.cache, f.column, "")
 			plan := explainAnalyze(t, tx, "SELECT value FROM "+from, args...)
-			if !strings.Contains(plan, "idx_"+f.cache+"_recency") || strings.Contains(plan, "Sort") {
-				t.Errorf("plan does not read the recency index in order:\n%s", plan)
+			if !strings.Contains(plan, "idx_"+f.cache+"_recency") || !strings.Contains(plan, "idx_"+f.cache+"_first_seen") || strings.Contains(plan, "Sort") {
+				t.Errorf("plan does not read both indexes in order:\n%s", plan)
 			}
 		})
 	}

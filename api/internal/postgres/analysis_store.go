@@ -87,8 +87,11 @@ func appendScopeArgs(args []any, scope model.AnalysisScope) []any {
 // RFC 3164 srvlog rows always have an empty msgid and rely on the same
 // fallback; using one expression for every feed keeps SQL generation
 // predictable.
+//
+// The key is cut to 255 characters. Senders set MSGID to any length, and every
+// key is held in memory and passed back into later queries.
 func eventKeyExpr(_ string) string {
-	return "COALESCE(NULLIF(NULLIF(msgid, ''), '-'), msg_pattern)"
+	return "left(COALESCE(NULLIF(NULLIF(msgid, ''), '-'), msg_pattern), 255)"
 }
 
 // GetTopMsgIDs returns the top event signatures by count since the given
@@ -431,6 +434,10 @@ func (s *Store) GetTopErrorHosts(ctx context.Context, scope model.AnalysisScope,
 	return results, nil
 }
 
+// newMsgIDRowLimit bounds the new signatures read in one analysis. One sender
+// can make up any number of them; a busy day has hundreds.
+const newMsgIDRowLimit = 10000
+
 // newMsgIDsQuery builds the GetNewMsgIDs SQL as a set difference between the
 // current window and the baseline window.
 //
@@ -460,7 +467,8 @@ func newMsgIDsQuery(scope model.AnalysisScope) string {
 		SELECT %s
 		FROM %s
 		WHERE received_at >= $2 AND received_at < $1
-		ORDER BY event_key`, keyExpr, source, keyExpr, keyExpr, source)
+		ORDER BY event_key
+		LIMIT %d`, keyExpr, source, keyExpr, keyExpr, source, newMsgIDRowLimit)
 }
 
 // GetNewMsgIDs returns event signatures seen in the current period but not in

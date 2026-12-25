@@ -16,14 +16,16 @@ import (
 type SrvlogSSEHandler struct {
 	broker   *broker.SrvlogBroker
 	store    SrvlogStore
+	reads    *ReadLimiter
 	mutes    MuteRuleSet
 	logger   *slog.Logger
 	lifetime time.Duration // 0 → sseMaxLifetime ± sseLifetimeJitter (overridable in tests)
 }
 
-// NewSrvlogSSEHandler creates a new SrvlogSSEHandler.
-func NewSrvlogSSEHandler(b *broker.SrvlogBroker, s SrvlogStore, mutes MuteRuleSet, l *slog.Logger) *SrvlogSSEHandler {
-	return &SrvlogSSEHandler{broker: b, store: s, mutes: mutes, logger: l}
+// NewSrvlogSSEHandler creates a new SrvlogSSEHandler. reads bounds the backfill
+// queries per client; nil means no limit.
+func NewSrvlogSSEHandler(b *broker.SrvlogBroker, s SrvlogStore, mutes MuteRuleSet, reads *ReadLimiter, l *slog.Logger) *SrvlogSSEHandler {
+	return &SrvlogSSEHandler{broker: b, store: s, mutes: mutes, reads: reads, logger: l}
 }
 
 // Stream handles GET /api/v1/srvlog/stream.
@@ -73,6 +75,7 @@ func (h *SrvlogSSEHandler) Stream(w http.ResponseWriter, r *http.Request) {
 		label:    "srvlog",
 		eventID:  func(e model.SrvlogEvent) int64 { return e.ID },
 		logger:   logger,
+		reads:    h.reads,
 		lifetime: h.lifetime,
 		// Backfill is marked at connect, never excluded: live events were
 		// marked at dispatch, so a reconnecting client hides backfill the

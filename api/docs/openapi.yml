@@ -334,7 +334,7 @@ paths:
       description: |
         Sessions only; an API key cannot create keys. The new key belongs to
         the session user and may hold only scopes that user holds. A 401 can
-        also mean that the account changed holder during the request.
+        also mean that the account changed during the request.
       requestBody:
         required: true
         content:
@@ -485,7 +485,9 @@ paths:
         `current_password` in the request body. Resetting another user's
         password needs an admin's session and no current password. Returns
         403 for LDAP and OIDC users, whose identity provider holds the
-        password.
+        password. Ends all sessions of that user. A 401 can also mean that
+        the caller's account or session changed during the request. Attempts
+        on your own password are limited like logins, with a 429.
       parameters:
         - $ref: "#/components/parameters/UUID"
       requestBody:
@@ -513,8 +515,12 @@ paths:
                 $ref: "#/components/schemas/StatusOK"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 
   /auth/sessions/revoke-all:
     post:
@@ -3338,8 +3344,10 @@ components:
             At most 64 KB. A number written with an exponent counts at the
             length of its full positional form, and its exponent must be
             within -400 to 400. A number can have at most 16383 fraction
-            digits. Invalid UTF-8, NUL and unpaired surrogate escapes are
-            stored as U+FFFD.
+            digits. Attrs outside these limits are stored as
+            `{"_attrs_dropped_bytes": n}`, where n is their size, and the
+            rest of the entry is kept. Invalid UTF-8, NUL and unpaired
+            surrogate escapes are stored as U+FFFD.
 
     # ── Stats ─────────────────────────────────────────────────────────────
     VolumeBucket:

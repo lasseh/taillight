@@ -663,10 +663,10 @@ func setupRouter(
 ) chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(clientIPMiddleware(cfg))
+	r.Use(clientIPMiddleware(cfg, logger))
 	if cfg.RealIPHeader == "" {
 		logger.Warn("real_ip_header not set — client IP resolves to the TCP peer; set real_ip_header (e.g. X-Real-IP) when behind a reverse proxy")
-	} else if len(cfg.TrustedProxies) == 0 {
+	} else if len(cfg.TrustedProxies) == 0 && len(cfg.TrustedProxyHosts) == 0 {
 		logger.Warn("trusted_proxies not set — real_ip_header is trusted from any TCP peer; set trusted_proxies if the API is reachable without the proxy")
 	}
 	r.Use(handler.RequestLogger)
@@ -718,6 +718,15 @@ func setupRouter(
 		logger.Warn("read endpoints are unauthenticated — set auth_read_endpoints=true for production")
 	}
 
+	// Without real_ip_header an anonymous client's IP may be the reverse
+	// proxy's, shared by every user behind it, so anonymous reads are then
+	// bounded only by the read pool.
+	anonReadLimit := handler.ReadLimitPerPrincipal
+	if cfg.RealIPHeader == "" {
+		anonReadLimit = int(cfg.DBReadMaxConns)
+	}
+	readLimit := handler.NewReadLimiter(anonReadLimit)
+
 	// Srvlog handlers.
 	srvlogHandler := handler.NewSrvlogHandler(readStore, mutes)
 	srvlogMetaHandler := handler.NewSrvlogMetaHandler(readStore)
@@ -725,12 +734,12 @@ func setupRouter(
 	juniperHandler := handler.NewJuniperHandler(readStore)
 	rsyslogStatsHandler := handler.NewRsyslogStatsHandler(readStore)
 	taillightMetricsHandler := handler.NewTaillightMetricsHandler(readStore)
-	srvlogSSEHandler := handler.NewSrvlogSSEHandler(srvlogBroker, readStore, mutes, logger)
+	srvlogSSEHandler := handler.NewSrvlogSSEHandler(srvlogBroker, readStore, mutes, readLimit, logger)
 	srvlogDeviceHandler := handler.NewSrvlogDeviceHandler(readStore, mutes)
 
 	// Netlog handlers.
 	netlogHandler := handler.NewNetlogHandler(readStore, mutes)
-	netlogSSEHandler := handler.NewNetlogSSEHandler(netlogBroker, readStore, mutes, logger)
+	netlogSSEHandler := handler.NewNetlogSSEHandler(netlogBroker, readStore, mutes, readLimit, logger)
 	netlogMetaHandler := handler.NewNetlogMetaHandler(readStore)
 	netlogDeviceHandler := handler.NewNetlogDeviceHandler(readStore, mutes)
 
@@ -743,7 +752,7 @@ func setupRouter(
 	// AppLog handlers.
 	applogIngestHandler := handler.NewAppLogIngestHandler(store, applogBroker, logger, notifEngine)
 	applogHandler := handler.NewAppLogHandler(readStore)
-	applogSSEHandler := handler.NewAppLogSSEHandler(applogBroker, readStore, logger)
+	applogSSEHandler := handler.NewAppLogSSEHandler(applogBroker, readStore, readLimit, logger)
 	applogMetaHandler := handler.NewAppLogMetaHandler(readStore)
 	applogDeviceHandler := handler.NewAppLogDeviceHandler(readStore)
 	authHandler := handler.NewAuthHandler(authStore, ldapAuth, oidcAuth, cfg.CookieSecure)
@@ -751,14 +760,6 @@ func setupRouter(
 	summaryHandler := handler.NewSummaryHandler(store, summaryScheduler)
 	muteRuleHandler := handler.NewMuteRuleHandler(store, mutes, time.Now)
 	exportHandler := handler.NewExportHandler(readStore, readStore, readStore)
-	// Without real_ip_header an anonymous client's IP may be the reverse
-	// proxy's, shared by every user behind it, so anonymous reads are then
-	// bounded only by the read pool.
-	anonReadLimit := handler.ReadLimitPerPrincipal
-	if cfg.RealIPHeader == "" {
-		anonReadLimit = int(cfg.DBReadMaxConns)
-	}
-	readLimit := handler.NewReadLimiter(anonReadLimit)
 	juniperRefHandler := handler.NewJuniperRefHandler(store)
 	configHandler := handler.NewConfigHandler(cfg.Analysis.Enabled, cfg.OIDC.Enabled)
 
