@@ -20,6 +20,10 @@ const maxFingerprintsPerRule = 10000
 // suppressor memory would otherwise be unbounded as rules are added.
 const maxFingerprintsGlobal = 5 * maxFingerprintsPerRule
 
+// overflowGroupKey is the one group per rule that takes the events of new
+// groups while a cap is reached, so that they still alert.
+const overflowGroupKey = "too many groups to track"
+
 // maxRetainedMsgBytes caps the message copy retained per fingerprint between
 // flushes. Applog ingest and syslog both allow 64KB messages, but digest
 // formatters render at most a few hundred characters, so retaining the full
@@ -106,18 +110,19 @@ func (s *Suppressor) Record(ruleID int64, groupKey string, silence, silenceMax, 
 	}
 
 	fp, ok := s.fingerprints[key]
+
+	// New fingerprint. Enforce the per-rule cap and the global ceiling.
+	if !ok && (s.ruleFingerprintCount[ruleID] >= maxFingerprintsPerRule ||
+		len(s.fingerprints) >= maxFingerprintsGlobal) {
+		metrics.NotifFingerprintsDroppedTotal.Inc()
+		groupKey = overflowGroupKey
+		key = fingerprintKey(ruleID, groupKey)
+		fp, ok = s.fingerprints[key]
+	}
 	if ok {
 		// Already tracking this fingerprint — just accumulate.
 		fp.count++
 		fp.last = trimForDigest(payload)
-		s.mu.Unlock()
-		return
-	}
-
-	// New fingerprint. Enforce the per-rule cap and the global ceiling.
-	if s.ruleFingerprintCount[ruleID] >= maxFingerprintsPerRule ||
-		len(s.fingerprints) >= maxFingerprintsGlobal {
-		metrics.NotifFingerprintsDroppedTotal.Inc()
 		s.mu.Unlock()
 		return
 	}

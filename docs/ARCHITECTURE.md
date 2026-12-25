@@ -203,13 +203,13 @@ The Listener deliberately has no storage-agnostic port — it is Postgres-bound 
 - A clean fingerprint fires **immediately** (or after an optional sub-second `coalesce` window that batches a first-alert flood into one message with a real count)
 - Further matches during the **silence window** (default 5m) only increment a counter; when the window closes, one **digest** ("N more events in the last window") is emitted and the silence window grows linearly (default cap 15m)
 - A fully quiet window closes the fingerprint — the next match fires immediately again
-- Memory is bounded: 10,000 fingerprints per rule, 50,000 globally, and per-fingerprint retained payloads are trimmed (attrs dropped, message capped at 4 KB)
+- Memory is bounded: 10,000 fingerprints per rule, 50,000 globally (past that, a rule's new groups share one fingerprint), and per-fingerprint retained payloads are trimmed (attrs dropped, message capped at 4 KB)
 
 **Dispatch pipeline:**
 
 1. A flush resolves the rule -> channels mapping and enqueues a `dispatchJob`
 2. Worker goroutines (default 4) process jobs from a buffered channel (default 1024)
-3. Each channel delivery passes a per-channel-type token-bucket rate limiter and a per-channel circuit breaker, then sends with a 10s timeout and bounded retry (`5s → 30s → 2m → 10m`)
+3. Each channel delivery passes a per-channel-type token-bucket rate limiter and a per-channel circuit breaker, then sends with a 10s timeout and bounded retry (`5s → 30s → 2m → 10m`). Alerts over the limit, and those past 20 waiting retries on a channel, are held and sent as one message a minute (`held.go`). Summaries and analysis reports skip the limiter
 4. Every outcome (sent/suppressed/failed) is written to the `notification_log` audit table
 
 **Circuit breakers** (per channel, via `sony/gobreaker/v2`): open after 5 consecutive failures, allow 2 half-open probes, reset after 60s.

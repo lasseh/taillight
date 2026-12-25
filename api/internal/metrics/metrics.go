@@ -297,13 +297,13 @@ var (
 		Help:      "Current number of notifications in the dispatch queue.",
 	})
 
-	// NotifFingerprintsDroppedTotal counts events dropped because the per-rule
-	// fingerprint cap or the global fingerprint ceiling was reached (too-wide
-	// group_by letting unique keys pile up).
+	// NotifFingerprintsDroppedTotal counts events of new groups that share their
+	// rule's one overflow group because the per-rule fingerprint cap or the
+	// global ceiling was reached (too-wide group_by letting unique keys pile up).
 	NotifFingerprintsDroppedTotal = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "taillight",
 		Name:      "notification_fingerprints_dropped_total",
-		Help:      "Events dropped because the per-rule fingerprint cap or global ceiling was reached.",
+		Help:      "Events counted under their rule's shared group because the per-rule fingerprint cap or global ceiling was reached.",
 	})
 
 	// NotifSendAttemptsTotal counts individual send attempts by outcome,

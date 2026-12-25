@@ -54,38 +54,3 @@ func TestSendWithRetry_RetriesBypassRateLimiter(t *testing.T) {
 		t.Errorf("failed log rows = %d, want %d", failed, expected)
 	}
 }
-
-// TestSendWithRetry_RateLimitStillGatesPerNotification verifies the limiter is
-// still enforced once per notification: with burst 2, the third successful
-// send is suppressed rather than delivered.
-func TestSendWithRetry_RateLimitStillGatesPerNotification(t *testing.T) {
-	store := &fakeStore{}
-	backend := &failingBackend{successAfter: 1} // always succeeds first try
-	e := newRateLimitTestEngine(store, backend)
-	defer e.rateLimiter.Stop()
-
-	rule := Rule{ID: 1, Name: "r1"}
-	ch := Channel{ID: 11, Name: "email2", Type: ChannelTypeEmail, Enabled: true}
-	payload := Payload{Kind: EventKindSrvlog, EventCount: 1}
-
-	for range 3 {
-		e.sendWithRetry(context.Background(), rule, ch, payload) //nolint:errcheck // the log entries are asserted
-	}
-
-	var sent, suppressed int
-	for _, en := range store.snapshot() {
-		switch en.Status {
-		case statusSent:
-			sent++
-		case "suppressed":
-			suppressed++
-		}
-	}
-	if sent != 2 || suppressed != 1 {
-		t.Errorf("with burst 2 expected 2 sent + 1 suppressed, got %d sent / %d suppressed", sent, suppressed)
-	}
-	// A suppressed notification must not have reached the backend.
-	if got := int(atomic.LoadInt64(&backend.attempts)); got != 2 {
-		t.Errorf("backend attempts = %d, want 2 (suppressed send must not hit the backend)", got)
-	}
-}

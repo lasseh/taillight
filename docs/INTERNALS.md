@@ -671,8 +671,8 @@ The `path` label uses the chi route pattern (e.g., `/api/v1/srvlog/{id}`) rather
 - `notification_dispatched_total` / `notification_dispatch_queue_length`
 - `notification_sent_total{channel_type, status}` / `notification_send_duration_seconds`
 - `notification_send_attempts_total` -- individual attempts including retries
-- `notification_suppressed_total{reason}` -- silence window / rate limit / breaker
-- `notification_fingerprints_dropped_total` -- suppressor cap hit (per-rule 10k / global 50k)
+- `notification_suppressed_total{reason}` -- rate limit / retry queue full (both held and sent together) / breaker / dispatch queue full
+- `notification_fingerprints_dropped_total` -- events counted under the rule's shared group at the suppressor cap (per-rule 10k / global 50k)
 - `notification_breaker_state{channel_id, channel_name}` / `notification_breaker_transitions_total{channel_id, channel_name, to}`
 
 ### Snapshot API
