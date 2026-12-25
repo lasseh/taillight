@@ -99,6 +99,9 @@ def _attrs(record: logging.LogRecord) -> dict:
         size = len(_encode({**attrs, **trace}))
     if size > _MAX_ATTRS_BYTES:
         attrs = {"_attrs_dropped_bytes": size}
+        if len(_encode({**attrs, **trace})) > _MAX_ATTRS_BYTES:
+            # JSON escapes make a byte of text up to six bytes long.
+            trace = {k: _tail(v, _MAX_TRACE_BYTES // 6) for k, v in trace.items()}
     return {**attrs, **trace}
 
 
@@ -307,12 +310,14 @@ class TaillightHandler(logging.Handler):
         except queue.Full:
             pass
         self._thread.join(timeout=timeout)
-        # Send what is left. After one failure the rest is only counted, so
-        # that a server that is away does not hold up the exit.
-        error = ""
+        # Send what is left. After a failure that a resend could solve, the
+        # rest is only counted, so that a server that is away does not hold up
+        # the exit. A refused batch says nothing about the next one.
+        error, away = "", False
         batch = self._unsent or self._collect(0)
         while batch:
-            error = error or self._post(batch)[0]
+            if not away:
+                error, away = self._post(batch)
             if error:
                 self._lose(batch)
             batch = self._collect(0)

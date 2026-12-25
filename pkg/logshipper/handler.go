@@ -398,10 +398,11 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 		return nil
 	}
 
-	// slog allows a zero time and an empty message, but the ingest API
-	// rejects the whole batch for either.
+	// slog allows any time and an empty message, but the ingest API rejects
+	// the whole batch for an empty message, a zero time and a time outside
+	// UTC years 1 to 9998.
 	ts := r.Time
-	if ts.IsZero() {
+	if y := ts.UTC().Year(); ts.IsZero() || y < 1 || y > 9998 {
 		ts = time.Now()
 	}
 	msg := r.Message
@@ -696,7 +697,7 @@ func (h *Handler) loop() {
 	add := func(ctx context.Context, entry logEntry) {
 		raw, err := json.Marshal(entry)
 		if err != nil {
-			// Only a timestamp outside years 0-9999 fails to encode.
+			// Not expected: Handle leaves nothing in an entry that fails.
 			h.state.sendFailed.Add(1)
 			h.intLogger.Warn("logshipper dropped an entry it could not encode", "error", err)
 			return
