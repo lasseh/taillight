@@ -459,11 +459,12 @@ func (s *AuthStore) refreshOIDCUser(ctx context.Context, issuer, subject string,
 // --- Sessions ---
 
 // CreateSession inserts a new session row for user as the caller read it. It
-// returns ErrHolderChanged when the row has changed holder since.
+// returns ErrHolderChanged when the row has changed holder since. ip is stored
+// without an IPv6 zone, which inet refuses.
 func (s *AuthStore) CreateSession(ctx context.Context, tokenHash string, user model.User, expiresAt time.Time, ip, userAgent string) error {
 	tag, err := s.pool.Exec(ctx,
 		`INSERT INTO sessions (token_hash, user_id, expires_at, ip_address, user_agent)
-		 SELECT $1::text, u.id, $3::timestamptz, $4::inet, $5::text
+		 SELECT $1::text, u.id, $3::timestamptz, split_part($4::text, '%', 1)::inet, $5::text
 		 FROM users u WHERE u.id = $2 AND u.auth_source = $6 FOR SHARE`,
 		tokenHash, user.ID, expiresAt, ip, userAgent, user.AuthSource)
 	if err != nil {

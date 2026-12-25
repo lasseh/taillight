@@ -727,6 +727,28 @@ func TestIntegration_LDAPTakeoverEndsPriorAccess(t *testing.T) {
 	}
 }
 
+// TestIntegration_SessionFromLinkLocalAddress verifies that a client on a
+// link-local IPv6 address, which Go reports with its zone, can log in.
+func TestIntegration_SessionFromLinkLocalAddress(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "sessions", "users")
+	authStore := NewAuthStore(pool)
+	defer authStore.Stop()
+	ctx := context.Background()
+
+	u, err := authStore.CreateUser(ctx, "alice", "password-hash", false)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := authStore.CreateSession(ctx, "token", u, time.Now().Add(time.Hour), "fe80::1%eth0", "test"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	var ip string
+	if err := pool.QueryRow(ctx, `SELECT host(ip_address) FROM sessions`).Scan(&ip); err != nil || ip != "fe80::1" {
+		t.Errorf("stored address = %q (%v), want fe80::1", ip, err)
+	}
+}
+
 // TestIntegration_LDAPTakeoverInFlight runs a takeover against a session and a
 // key that the previous holder is creating at the same time. Whichever gets
 // the users row first, the previous holder is left with neither.

@@ -26,6 +26,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- A syslog message from a link-local IPv6 address no longer stops its feed. Deploy the new `rsyslog/conf.d/01-templates.conf` and `20-ruleset.conf` together, because the templates use a variable the rulesets set. Logging in and sending application logs from such an address work too.
 - Storing a very long application log message no longer keeps the database busy for seconds.
 
 ## [v0.2.0] - 2026-12-24

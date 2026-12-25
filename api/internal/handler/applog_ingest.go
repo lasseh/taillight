@@ -326,6 +326,6 @@ func resolveSourceIP(clientIP string) *string {
 	if err != nil {
 		return nil
 	}
-	s := addr.String()
+	s := addr.WithZone("").String() // inet refuses a zone
 	return &s
 }

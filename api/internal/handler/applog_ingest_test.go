@@ -243,6 +243,21 @@ func (s *capturingAppLogStore) InsertLogBatch(ctx context.Context, events []mode
 	return s.mockAppLogStore.InsertLogBatch(ctx, events)
 }
 
+func TestResolveSourceIP(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.7":      "203.0.113.7",
+		"203.0.113.7:4711": "203.0.113.7",
+		"fe80::1%eth0":     "fe80::1", // inet refuses a zone
+	} {
+		if got := resolveSourceIP(in); got == nil || *got != want {
+			t.Errorf("resolveSourceIP(%q) = %v, want %s", in, got, want)
+		}
+	}
+	if got := resolveSourceIP("not an address"); got != nil {
+		t.Errorf("malformed address = %q, want nil", *got)
+	}
+}
+
 func TestIngestReplacesNULBytes(t *testing.T) {
 	ts := time.Now().UTC().Format(time.RFC3339)
 	body := `{"logs":[{"timestamp":"` + ts + `","level":"INFO","msg":"a\u0000b","service":"s\u0000","component":"c\u0000",` +
