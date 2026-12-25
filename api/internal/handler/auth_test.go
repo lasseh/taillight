@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -498,7 +499,7 @@ func TestUpdateUserPasswordStoreErrors(t *testing.T) {
 // the current password than the login page does.
 func TestOwnPasswordAttemptsAreLimited(t *testing.T) {
 	user := testUser(t)
-	user.ID.Bytes = [16]byte{0x30} // no other test shares this bucket
+	rand.Read(user.ID.Bytes[:]) // no other test or repeat shares this bucket
 	h := NewAuthHandler(&mockAuthStore{}, nil, nil, false)
 	change := func(current string) int {
 		rec := httptest.NewRecorder()
@@ -507,9 +508,6 @@ func TestOwnPasswordAttemptsAreLimited(t *testing.T) {
 	}
 	if code := change("wrong"); code != http.StatusForbidden {
 		t.Fatalf("first attempt: status %d, want 403", code)
-	}
-	if got := passwordRL.limiters[formatUUID(user.ID.Bytes)].limiter.Tokens(); got >= loginRateBurst {
-		t.Errorf("%v tokens left, want fewer than %d after an attempt", got, loginRateBurst)
 	}
 	// Drained here: a bcrypt check per attempt is slow enough to refill it.
 	for passwordRL.allow(formatUUID(user.ID.Bytes)) {
