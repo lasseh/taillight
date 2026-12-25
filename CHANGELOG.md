@@ -30,6 +30,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 - A syslog message from a link-local IPv6 address no longer stops its feed. Deploy the new `rsyslog/conf.d/01-templates.conf` and `20-ruleset.conf` together, because the templates use a variable the rulesets set. Logging in and sending application logs from such an address work too.
 - `taillight-shipper` and `pkg/logshipper` send an entry whose time is outside years 1 to 9998 with the current time. Before, the API refused the whole batch.
 - Python SDK: a traceback full of quotes or control characters is cut to fit instead of costing the whole batch, and a refused batch at shutdown no longer drops the ones after it.
+- After a lost database connection with more than about 20,000 missed syslog messages, some of them no longer show up twice in the live view or alert twice.
 - Resetting a password or deactivating an account also stops requests that were already on their way: they can no longer create a session or an API key, or change a password.
 - Changing your own password allows as many wrong attempts as the login page, then answers 429. Failed attempts are logged.
 - An LDAP login that takes over a username ends the previous holder's access even when that account was created at the same moment.

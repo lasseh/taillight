@@ -100,11 +100,38 @@ func TestListener_SendsEachRowOnce(t *testing.T) {
 	}
 }
 
+// TestListener_QueuedDuringLongGapFill: gap fill sends far more rows than the
+// look-back, and then the notifications that queued meanwhile are read.
+func TestListener_QueuedDuringLongGapFill(t *testing.T) {
+	const missed = 50
+	l := NewListener("", nil, 0, slog.New(slog.DiscardHandler), nil)
+	l.lookBack = 5
+	ch := make(chan Notification, 2*missed)
+	n := func(id int64) Notification { return Notification{Channel: "srvlog_ingest", ID: id} }
+	for id := range int64(missed) {
+		if _, err := l.send(t.Context(), ch, n(id+1)); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	}
+	for id := range int64(missed + 1) { // the last one is new
+		if err := l.deliver(t.Context(), ch, n(id+1)); err != nil {
+			t.Fatalf("deliver: %v", err)
+		}
+	}
+	if len(ch) != missed+1 {
+		t.Errorf("%d notifications for %d rows", len(ch), missed+1)
+	}
+	if got := len(l.progress["srvlog_ingest"].sent); got > 2*5 {
+		t.Errorf("set still holds %d IDs", got)
+	}
+}
+
 func TestChannelProgress_StaysBounded(t *testing.T) {
 	const lookBack = 100
 	p := &channelProgress{sent: make(map[int64]struct{})}
 	for id := int64(1); id <= 10*lookBack; id++ {
-		p.mark(id, lookBack)
+		p.mark(id)
+		p.prune(lookBack)
 		if len(p.sent) > 2*lookBack {
 			t.Fatalf("set holds %d IDs, want at most %d", len(p.sent), 2*lookBack)
 		}

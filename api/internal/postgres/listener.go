@@ -120,14 +120,18 @@ type channelProgress struct {
 	sent  map[int64]struct{}
 }
 
-// mark records id as sent. IDs that gap fill no longer reaches are forgotten,
-// so the set stays bounded.
-func (p *channelProgress) mark(id, lookBack int64) {
+// mark records id as sent.
+func (p *channelProgress) mark(id int64) {
 	if p.floor == 0 {
 		p.floor = id
 	}
 	p.max = max(p.max, id)
 	p.sent[id] = struct{}{}
+}
+
+// prune forgets the IDs that gap fill no longer reaches, so the set stays
+// bounded.
+func (p *channelProgress) prune(lookBack int64) {
 	if int64(len(p.sent)) > 2*lookBack {
 		maps.DeleteFunc(p.sent, func(id int64, _ struct{}) bool { return id <= p.max-lookBack })
 	}
@@ -146,11 +150,23 @@ func (l *Listener) send(ctx context.Context, ch chan<- Notification, n Notificat
 	}
 	select {
 	case ch <- n:
-		p.mark(n.ID, l.lookBack)
+		p.mark(n.ID)
 		return true, nil
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
+}
+
+// deliver sends a notification that arrived on the LISTEN connection. While gap
+// fill runs, notifications for the rows it sends queue on that connection, so
+// the set is pruned only here, by an ID above all of them. During a long gap it
+// grows with the number of rows missed.
+func (l *Listener) deliver(ctx context.Context, ch chan<- Notification, n Notification) error {
+	sent, err := l.send(ctx, ch, n)
+	if p := l.progress[n.Channel]; sent && n.ID == p.max {
+		p.prune(l.lookBack)
+	}
+	return err
 }
 
 // Listen connects to PostgreSQL, runs LISTEN on configured channels,
@@ -301,7 +317,7 @@ func (l *Listener) recv(ctx context.Context, conn *pgx.Conn, ch chan<- Notificat
 			continue
 		}
 
-		if _, err := l.send(ctx, ch, Notification{Channel: notification.Channel, ID: id, ReceivedAt: receivedAt}); err != nil {
+		if err := l.deliver(ctx, ch, Notification{Channel: notification.Channel, ID: id, ReceivedAt: receivedAt}); err != nil {
 			return err
 		}
 	}
