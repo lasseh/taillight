@@ -28,6 +28,8 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Fixed
 
+- A burst of thousands of made-up host names no longer pushes the real devices out of the filter suggestions.
+- The volume charts stay readable when a host or service is named `x`, `total` or `constructor`.
 - A syslog message from a link-local IPv6 address no longer stops its feed. The change is in `rsyslog/conf.d/01-templates.conf`. Logging in and sending application logs from such an address work too.
 - `taillight-shipper` and `pkg/logshipper` send an entry whose time is outside years 1 to 9998 with the current time. Before, the API refused the whole batch.
 - Python SDK: a traceback full of quotes or control characters is cut to fit instead of costing the whole batch, and a refused batch at shutdown no longer drops the ones after it.

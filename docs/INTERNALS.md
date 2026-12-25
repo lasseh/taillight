@@ -610,7 +610,7 @@ var allowedMetaColumns = map[string]struct{}{
 }
 ```
 
-A list holds at most 10,000 values: the most recently seen ones, returned in alphabetical order. `last_seen_at` is refreshed at most once an hour per value, so a device that keeps logging is back in the list within about an hour of a burst of new names. A `search` looks through every cached value instead.
+A list holds the 10,000 values seen most recently and the 5,000 known longest (`first_seen_at`), in alphabetical order. A burst of new names is always the most recent, so the second group keeps the devices that were there before it. `last_seen_at` is refreshed at most once an hour per value. A `search` looks through every cached value instead.
 
 ### Batch queries for summaries
 
