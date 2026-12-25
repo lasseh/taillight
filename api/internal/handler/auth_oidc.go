@@ -166,7 +166,7 @@ func (h *AuthHandler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	err = h.establishSession(w, r, user)
 	if errors.Is(err, postgres.ErrHolderChanged) {
-		logger.Warn("oidc login failed: account changed holder", "username", user.Username, "ip", ip)
+		logger.Warn("oidc login failed: account changed during login", "username", user.Username, "ip", ip)
 		redirectLoginError(w, r, oidcErrFailed)
 		return
 	}

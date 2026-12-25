@@ -80,7 +80,7 @@ func (m *mockAuthStore) SetUserActive(_ context.Context, _ [16]byte, _ bool) err
 	return m.activeErr
 }
 
-func (m *mockAuthStore) UpdatePassword(_ context.Context, _ [16]byte, _ string) error {
+func (m *mockAuthStore) ChangePassword(_ context.Context, _ model.User, _ string, _ [16]byte, _ string) error {
 	return m.updatePwErr
 }
 
@@ -456,27 +456,66 @@ func TestLogin_DirectoryDown(t *testing.T) {
 	}
 }
 
+// userWrite returns a PATCH on a /auth/users/{id} route by caller, with a
+// session cookie.
+func userWrite(caller *model.User, id, body string) *http.Request {
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", id)
+	ctx := context.WithValue(auth.WithUser(context.Background(), caller), chi.RouteCtxKey, rctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/", strings.NewReader(body))
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "token"})
+	return req
+}
+
 // TestSessionsNotEnded: the caller must learn that the old sessions still work.
 func TestSessionsNotEnded(t *testing.T) {
 	admin := &model.User{ID: pgtype.UUID{Bytes: [16]byte{1}, Valid: true}, Username: "admin", IsAdmin: true, IsActive: true}
 	h := NewAuthHandler(&mockAuthStore{delSessErr: errors.New("db down")}, nil, nil, false)
-	for name, tt := range map[string]struct {
-		handle http.HandlerFunc
-		body   string
-	}{
-		"password reset": {h.UpdateUserPassword, `{"password":"longenough"}`},
-		"deactivate":     {h.SetUserActive, `{"active":false}`},
+	rec := httptest.NewRecorder()
+	h.SetUserActive(rec, userWrite(admin, "00000002-0000-0000-0000-000000000000", `{"active":false}`))
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "sessions could not be ended") {
+		t.Errorf("got %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestUpdateUserPasswordStoreErrors(t *testing.T) {
+	admin := &model.User{ID: pgtype.UUID{Bytes: [16]byte{1}, Valid: true}, Username: "admin", IsAdmin: true, IsActive: true}
+	for err, want := range map[error]int{
+		nil:                       http.StatusOK,
+		postgres.ErrHolderChanged: http.StatusUnauthorized,
+		errors.New("db down"):     http.StatusInternalServerError,
 	} {
-		t.Run(name, func(t *testing.T) {
-			rctx := chi.NewRouteContext()
-			rctx.URLParams.Add("id", "00000002-0000-0000-0000-000000000000")
-			ctx := context.WithValue(auth.WithUser(context.Background(), admin), chi.RouteCtxKey, rctx)
-			rec := httptest.NewRecorder()
-			tt.handle(rec, httptest.NewRequestWithContext(ctx, http.MethodPatch, "/", strings.NewReader(tt.body)))
-			if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "sessions could not be ended") {
-				t.Errorf("got %d %s", rec.Code, rec.Body)
-			}
-		})
+		h := NewAuthHandler(&mockAuthStore{updatePwErr: err}, nil, nil, false)
+		rec := httptest.NewRecorder()
+		h.UpdateUserPassword(rec, userWrite(admin, "00000002-0000-0000-0000-000000000000", `{"password":"longenough"}`))
+		if rec.Code != want {
+			t.Errorf("store error %v: status %d, want %d", err, rec.Code, want)
+		}
+	}
+}
+
+// TestOwnPasswordAttemptsAreLimited: a session must not allow more guesses at
+// the current password than the login page does.
+func TestOwnPasswordAttemptsAreLimited(t *testing.T) {
+	user := testUser(t)
+	user.ID.Bytes = [16]byte{0x30} // no other test shares this bucket
+	h := NewAuthHandler(&mockAuthStore{}, nil, nil, false)
+	change := func(current string) int {
+		rec := httptest.NewRecorder()
+		h.UpdateUserPassword(rec, userWrite(&user, formatUUID(user.ID.Bytes), `{"current_password":"`+current+`","password":"longenough"}`))
+		return rec.Code
+	}
+	if code := change("wrong"); code != http.StatusForbidden {
+		t.Fatalf("first attempt: status %d, want 403", code)
+	}
+	if got := passwordRL.limiters[formatUUID(user.ID.Bytes)].limiter.Tokens(); got >= loginRateBurst {
+		t.Errorf("%v tokens left, want fewer than %d after an attempt", got, loginRateBurst)
+	}
+	// Drained here: a bcrypt check per attempt is slow enough to refill it.
+	for passwordRL.allow(formatUUID(user.ID.Bytes)) {
+	}
+	if code := change("correctpassword"); code != http.StatusTooManyRequests {
+		t.Errorf("attempt after the burst: status %d, want 429", code)
 	}
 }
 

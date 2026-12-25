@@ -48,6 +48,10 @@ const (
 // loginRateLimiter is a per-IP rate limiter for the login endpoint.
 var loginRL = newIPRateLimiter(loginRateLimit, loginRateBurst, loginLimiterTTL)
 
+// passwordRL limits checks of the current password, per user ID, so that a
+// session is no way around the login limit.
+var passwordRL = newIPRateLimiter(loginRateLimit, loginRateBurst, loginLimiterTTL)
+
 type ipRateLimiter struct {
 	mu       sync.Mutex
 	limiters map[string]*ipLimiterEntry
@@ -109,7 +113,7 @@ type AuthStore interface {
 	UpdatePreferences(ctx context.Context, id [16]byte, prefs json.RawMessage) error
 	ListUsers(ctx context.Context) ([]model.User, error)
 	SetUserActive(ctx context.Context, id [16]byte, active bool) error
-	UpdatePassword(ctx context.Context, id [16]byte, passwordHash string) error
+	ChangePassword(ctx context.Context, caller model.User, sessionHash string, id [16]byte, passwordHash string) error
 	CreateSession(ctx context.Context, tokenHash string, user model.User, expiresAt time.Time, ip, userAgent string) error
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteUserSessions(ctx context.Context, userID [16]byte) error
@@ -265,7 +269,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	err = h.establishSession(w, r, user)
 	if errors.Is(err, postgres.ErrHolderChanged) {
-		logger.Warn("login failed: account changed holder", "username", req.Username, "ip", ip)
+		logger.Warn("login failed: account changed during login", "username", req.Username, "ip", ip)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
@@ -542,7 +546,7 @@ func (h *AuthHandler) CreateKey(w http.ResponseWriter, r *http.Request) {
 
 	keyRow, err := h.store.CreateAPIKey(r.Context(), *user, req.Name, hash, prefix, req.Scopes, expiresAt)
 	if errors.Is(err, postgres.ErrHolderChanged) {
-		LoggerFromContext(r.Context()).Warn("create key: account changed holder", "username", user.Username)
+		LoggerFromContext(r.Context()).Warn("create key: account changed during the request", "username", user.Username)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "not authenticated")
 		return
 	}
@@ -771,6 +775,12 @@ func (h *AuthHandler) UpdateUserPassword(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "no session")
+		return
+	}
+
 	id, err := parseUUID(chi.URLParam(r, "id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid user ID")
@@ -810,7 +820,14 @@ func (h *AuthHandler) UpdateUserPassword(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadRequest, "invalid_request", "current password is required")
 			return
 		}
+		logger, ip := LoggerFromContext(r.Context()), middleware.GetClientIP(r.Context())
+		if !passwordRL.allow(formatUUID(user.ID.Bytes)) {
+			logger.Warn("password change rate limited", "username", user.Username, "ip", ip)
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, try again later")
+			return
+		}
 		if err := auth.CheckPassword(req.CurrentPassword, user.PasswordHash); err != nil {
+			logger.Warn("password change failed: wrong current password", "username", user.Username, "ip", ip)
 			writeError(w, http.StatusForbidden, "forbidden", "current password is incorrect")
 			return
 		}
@@ -832,16 +849,16 @@ func (h *AuthHandler) UpdateUserPassword(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := h.store.UpdatePassword(r.Context(), id, hash); err != nil {
-		LoggerFromContext(r.Context()).Error("update password: store", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to update password")
+	// Also ends all the target user's sessions.
+	err = h.store.ChangePassword(r.Context(), *user, auth.HashToken(cookie.Value), id, hash)
+	if errors.Is(err, postgres.ErrHolderChanged) {
+		LoggerFromContext(r.Context()).Warn("update password: account changed during the request", "username", user.Username)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "not authenticated")
 		return
 	}
-
-	// Invalidate all existing sessions for the target user.
-	if err := h.store.DeleteUserSessions(r.Context(), id); err != nil {
-		LoggerFromContext(r.Context()).Error("delete user sessions on password change", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "password changed, but the user's sessions could not be ended: try again")
+	if err != nil {
+		LoggerFromContext(r.Context()).Error("update password: store", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to update password")
 		return
 	}
 

@@ -18,12 +18,13 @@ import (
 
 const touchBufferSize = 256
 
-// ErrHolderChanged is returned by CreateSession and CreateAPIKey when the
-// user's auth_source is no longer the one the caller authenticated against: an
-// LDAP login took the row over (see endPriorAccess). The share lock both take
-// orders them against that takeover, so whichever commits first, the previous
-// holder is left without access.
-var ErrHolderChanged = errors.New("account changed holder")
+// ErrHolderChanged is returned by CreateSession, CreateAPIKey and
+// ChangePassword when the account is no longer as the caller read it when the
+// request was authenticated: an LDAP login took the row over (see
+// endPriorAccess), the password was reset, or the account was deactivated. The
+// row lock they take orders them against that change, so whichever commits
+// first, the previous access ends.
+var ErrHolderChanged = errors.New("account changed since the request was authenticated")
 
 type touchOp struct {
 	query string
@@ -195,13 +196,42 @@ func (s *AuthStore) UpdatePreferences(ctx context.Context, id [16]byte, prefs js
 	return nil
 }
 
-// UpdatePassword changes a user's password hash.
-func (s *AuthStore) UpdatePassword(ctx context.Context, id [16]byte, passwordHash string) error {
-	_, err := s.pool.Exec(ctx,
-		`UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1`,
-		id, passwordHash)
+// ChangePassword sets the password hash of the user with the given id and ends
+// that user's sessions. caller, as read when the request was authenticated by
+// the session with sessionHash, must still have that session, the same
+// password, an active account and, for another user's password, the admin flag.
+// Otherwise it changes nothing and returns ErrHolderChanged.
+func (s *AuthStore) ChangePassword(ctx context.Context, caller model.User, sessionHash string, id [16]byte, passwordHash string) error {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // Rollback after commit is a no-op.
+
+	var ok bool
+	err = tx.QueryRow(ctx,
+		`SELECT true FROM users u JOIN sessions s ON s.user_id = u.id
+		 WHERE s.token_hash = $1 AND s.expires_at > now()
+		   AND u.id = $2 AND u.password_hash = $3 AND u.is_active AND (u.is_admin OR u.id = $4)
+		 FOR UPDATE OF u FOR SHARE OF s`,
+		sessionHash, caller.ID, caller.PasswordHash, id,
+	).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrHolderChanged
+	}
+	if err != nil {
+		return fmt.Errorf("lock caller: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1`,
+		id, passwordHash); err != nil {
 		return fmt.Errorf("update password: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, id); err != nil {
+		return fmt.Errorf("end sessions: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit tx: %w", err)
 	}
 	return nil
 }
@@ -230,6 +260,14 @@ func (s *AuthStore) UpsertLDAPUser(ctx context.Context, username, email string, 
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // Rollback after commit is a no-op.
 
+	// A row must exist before it can be locked. Without this, an account
+	// created under the name while this runs would keep its sessions and keys.
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO users (username, password_hash, auth_source) VALUES (LOWER($1), '', 'ldap')
+		 ON CONFLICT (LOWER(username)) DO NOTHING`, username); err != nil {
+		return model.User{}, fmt.Errorf("reserve ldap user: %w", err)
+	}
+
 	var (
 		priorID  pgtype.UUID
 		wasAdmin bool
@@ -240,7 +278,7 @@ func (s *AuthStore) UpsertLDAPUser(ctx context.Context, username, email string, 
 		 FROM users WHERE LOWER(username) = LOWER($1) FOR UPDATE`,
 		username,
 	).Scan(&priorID, &wasAdmin, &takeover)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
 		return model.User{}, fmt.Errorf("lock ldap user: %w", err)
 	}
 	if takeover {
@@ -459,14 +497,14 @@ func (s *AuthStore) refreshOIDCUser(ctx context.Context, issuer, subject string,
 // --- Sessions ---
 
 // CreateSession inserts a new session row for user as the caller read it. It
-// returns ErrHolderChanged when the row has changed holder since. ip is stored
+// returns ErrHolderChanged when the account has changed since. ip is stored
 // without an IPv6 zone, which inet refuses.
 func (s *AuthStore) CreateSession(ctx context.Context, tokenHash string, user model.User, expiresAt time.Time, ip, userAgent string) error {
 	tag, err := s.pool.Exec(ctx,
 		`INSERT INTO sessions (token_hash, user_id, expires_at, ip_address, user_agent)
 		 SELECT $1::text, u.id, $3::timestamptz, split_part($4::text, '%', 1)::inet, $5::text
-		 FROM users u WHERE u.id = $2 AND u.auth_source = $6 FOR SHARE`,
-		tokenHash, user.ID, expiresAt, ip, userAgent, user.AuthSource)
+		 FROM users u WHERE u.id = $2 AND u.auth_source = $6 AND u.password_hash = $7 AND u.is_active FOR SHARE`,
+		tokenHash, user.ID, expiresAt, ip, userAgent, user.AuthSource, user.PasswordHash)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
@@ -551,15 +589,15 @@ func (s *AuthStore) CleanExpiredSessions(ctx context.Context) (int64, error) {
 // --- API Keys ---
 
 // CreateAPIKey inserts a new API key row for user as the caller read it. It
-// returns ErrHolderChanged when the row has changed holder since.
+// returns ErrHolderChanged when the account has changed since.
 func (s *AuthStore) CreateAPIKey(ctx context.Context, user model.User, name, keyHash, keyPrefix string, scopes []string, expiresAt *time.Time) (model.APIKeyRow, error) {
 	var k model.APIKeyRow
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO api_keys (user_id, name, key_hash, key_prefix, scopes, expires_at)
 		 SELECT u.id, $2::text, $3::text, $4::text, $5::text[], $6::timestamptz
-		 FROM users u WHERE u.id = $1 AND u.auth_source = $7 FOR SHARE
+		 FROM users u WHERE u.id = $1 AND u.auth_source = $7 AND u.password_hash = $8 AND u.is_active FOR SHARE
 		 RETURNING id, user_id, name, key_hash, key_prefix, scopes, expires_at, revoked_at, last_used_at, created_at`,
-		user.ID, name, keyHash, keyPrefix, scopes, expiresAt, user.AuthSource,
+		user.ID, name, keyHash, keyPrefix, scopes, expiresAt, user.AuthSource, user.PasswordHash,
 	).Scan(&k.ID, &k.UserID, &k.Name, &k.KeyHash, &k.KeyPrefix, &k.Scopes,
 		&k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt, &k.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {

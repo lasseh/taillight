@@ -727,6 +727,57 @@ func TestIntegration_LDAPTakeoverEndsPriorAccess(t *testing.T) {
 	}
 }
 
+// TestIntegration_AccountChangedDuringRequest verifies that a request which was
+// authenticated before the account changed creates no access and changes no
+// password after it.
+func TestIntegration_AccountChangedDuringRequest(t *testing.T) {
+	pool := testPool(t)
+	authStore := NewAuthStore(pool)
+	defer authStore.Stop()
+	ctx := context.Background()
+
+	for name, change := range map[string]string{
+		"password reset": `UPDATE users SET password_hash = 'reset' WHERE username = 'alice'`,
+		"deactivated":    `UPDATE users SET is_active = false WHERE username = 'alice'`,
+		"admin removed":  `UPDATE users SET is_admin = false WHERE username = 'alice'`,
+		"logged out":     `DELETE FROM sessions WHERE token_hash = 'alice-session'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			truncate(t, pool, "sessions", "api_keys", "users")
+			alice, err := authStore.CreateUser(ctx, "alice", "password-hash", true)
+			if err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			bob, err := authStore.CreateUser(ctx, "bob", "password-hash", false)
+			if err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			if err := authStore.CreateSession(ctx, "alice-session", alice, time.Now().Add(time.Hour), "127.0.0.1", "test"); err != nil {
+				t.Fatalf("CreateSession: %v", err)
+			}
+			if _, err := pool.Exec(ctx, change); err != nil {
+				t.Fatalf("change account: %v", err)
+			}
+
+			if err := authStore.ChangePassword(ctx, alice, "alice-session", bob.ID.Bytes, "new"); !errors.Is(err, ErrHolderChanged) {
+				t.Errorf("ChangePassword = %v, want ErrHolderChanged", err)
+			}
+			if got, err := authStore.GetUserByID(ctx, bob.ID.Bytes); err != nil || got.PasswordHash != "password-hash" {
+				t.Errorf("bob's hash = %q (%v), want it unchanged", got.PasswordHash, err)
+			}
+			if name != "password reset" && name != "deactivated" {
+				return // these leave the login itself valid
+			}
+			if err := authStore.CreateSession(ctx, "late", alice, time.Now().Add(time.Hour), "127.0.0.1", "test"); !errors.Is(err, ErrHolderChanged) {
+				t.Errorf("CreateSession = %v, want ErrHolderChanged", err)
+			}
+			if _, err := authStore.CreateAPIKey(ctx, alice, "late", "late", "tl_x", []string{"read"}, nil); !errors.Is(err, ErrHolderChanged) {
+				t.Errorf("CreateAPIKey = %v, want ErrHolderChanged", err)
+			}
+		})
+	}
+}
+
 // TestIntegration_SessionFromLinkLocalAddress verifies that a client on a
 // link-local IPv6 address, which Go reports with its zone, can log in.
 func TestIntegration_SessionFromLinkLocalAddress(t *testing.T) {
@@ -785,6 +836,38 @@ func TestIntegration_LDAPTakeoverInFlight(t *testing.T) {
 		}
 		return n
 	}
+	t.Run("the row is created during the takeover", func(t *testing.T) {
+		truncate(t, pool, "sessions", "api_keys", "users")
+		first, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer first.Rollback(ctx) //nolint:errcheck // no-op after the commit below
+		var u model.User
+		if err := first.QueryRow(ctx,
+			`WITH u AS (INSERT INTO users (username, password_hash, auth_source, oidc_issuer, oidc_subject)
+			            VALUES ('dave', '', 'oidc', 'https://idp.example', 'dave') RETURNING id)
+			 INSERT INTO sessions (token_hash, user_id, expires_at) SELECT 'dave-session', id, $1 FROM u RETURNING user_id`,
+			expires).Scan(&u.ID); err != nil {
+			t.Fatalf("create the first holder: %v", err)
+		}
+		took := make(chan error, 1)
+		go func() {
+			_, err := authStore.UpsertLDAPUser(ctx, "dave", "", false)
+			took <- err
+		}()
+		waitBlocked(t, 1)
+		if err := first.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		if err := <-took; err != nil {
+			t.Fatalf("UpsertLDAPUser: %v", err)
+		}
+		if n := live(t, u); n != 0 {
+			t.Errorf("first holder keeps %d sessions and keys", n)
+		}
+	})
+
 	creates := map[string]func(u model.User) error{
 		"session": func(u model.User) error {
 			return authStore.CreateSession(ctx, "new-session", u, expires, "127.0.0.1", "test")
@@ -842,7 +925,7 @@ func TestIntegration_LDAPTakeoverInFlight(t *testing.T) {
 				t.Errorf("previous holder keeps %d sessions and keys", n)
 			}
 
-			u.AuthSource = "ldap"
+			u.AuthSource, u.PasswordHash = "ldap", ""
 			if err := create(u); err != nil {
 				t.Errorf("create for the new holder: %v", err)
 			}
