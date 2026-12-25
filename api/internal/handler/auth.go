@@ -249,7 +249,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.login.Password(r.Context(), logger, req.Username, req.Password)
 	if denied, ok := errors.AsType[*auth.DeniedError](err); ok {
-		attrs := []any{"username", req.Username, "ip", ip}
+		attrs := []any{"ip", ip}
+		if denied.Reason != auth.ReasonUnknownUser {
+			attrs = append(attrs, "username", req.Username)
+		}
 		if denied.AuthSource != "" {
 			attrs = append(attrs, "auth_source", denied.AuthSource)
 		}

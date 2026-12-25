@@ -22,6 +22,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Changed
 
+- A failed login no longer logs the typed username when no such account exists, because people type passwords there. The address is still logged. The same goes for the line about an unreachable LDAP server.
 - ntfy messages for application logs now show the error behind the event, from its `err` or `error` attribute.
 
 ### Fixed

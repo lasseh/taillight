@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -451,6 +452,38 @@ func TestLogin_DirectoryDown(t *testing.T) {
 			h.Login(rec, req)
 			if rec.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d; body: %s", rec.Code, tt.wantStatus, rec.Body)
+			}
+		})
+	}
+}
+
+// TestLoginDoesNotLogUnknownNames: people type their password in the username
+// field, and the API's own log can be shipped into applog.
+func TestLoginDoesNotLogUnknownNames(t *testing.T) {
+	shared := loginRL // spent by the other login tests
+	loginRL = newIPRateLimiter(loginRateLimit, loginRateBurst, loginLimiterTTL)
+	t.Cleanup(func() { loginRL = shared })
+
+	for name, tt := range map[string]struct {
+		store     *mockAuthStore
+		dir       ldap.Authenticator
+		wantNamed bool
+	}{
+		"unknown user":                 {&mockAuthStore{userErr: pgx.ErrNoRows}, nil, false},
+		"unknown user, directory down": {&mockAuthStore{userErr: pgx.ErrNoRows}, downDirectory{}, false},
+		"wrong password":               {&mockAuthStore{user: testUser(t)}, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			ctx := context.WithValue(context.Background(), ctxKeyLogger{}, slog.New(slog.NewTextHandler(&log, nil)))
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/login",
+				strings.NewReader(`{"username":"typed-name","password":"x"}`))
+			NewAuthHandler(tt.store, tt.dir, nil, false).Login(httptest.NewRecorder(), req)
+			if !strings.Contains(log.String(), "login failed") {
+				t.Fatalf("no failure logged: %s", &log)
+			}
+			if got := strings.Contains(log.String(), "typed-name"); got != tt.wantNamed {
+				t.Errorf("name logged = %v, want %v: %s", got, tt.wantNamed, &log)
 			}
 		})
 	}
