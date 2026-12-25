@@ -129,6 +129,7 @@ The server uses `go-chi/chi/v5` as its router, configured in `setupRouter` (`cmd
 | `middleware.Recoverer` | Catches panics, returns 500 |
 | `handler.SecurityHeaders` | CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, HSTS |
 | `cors.Handler` | CORS with configurable allowed origins |
+| `auth.DenyCrossOrigin` | With auth enabled: writes a browser sends for a page of another origin return 403, unless CORS allows that origin credentials or the request has a Bearer token and no session cookie |
 | `auth.DenyWrites` | Demo mode only: non-GET requests return 403 (ingest exempt from private IPs, unless the request came through a reverse proxy) |
 
 **Route groups by auth scope:**
@@ -679,6 +680,7 @@ Client IPs feed the login rate limiter, applog `source_ip` attribution, the demo
 - Configurable allowed origins via `cors_allowed_origins` config
 - Credentials (`AllowCredentials: true`) only when origins are explicitly listed (not `*`)
 - Defaults to localhost dev origins if unconfigured (with a startup warning)
+- With auth enabled, browser writes from any other origin are refused (`auth.DenyCrossOrigin`), because `SameSite=Lax` still sends the session cookie from hosts under the same domain. The origin is judged by `Sec-Fetch-Site`, or by comparing `Origin` with `Host` when the browser sends no such header, as over plain HTTP. So a reverse proxy must pass on `Host`, with the port if it is not the default one
 
 ### Security Headers
 

@@ -330,9 +330,8 @@ func (h *AuthHandler) establishSession(w http.ResponseWriter, r *http.Request, u
 	if !secure {
 		logger.Warn("setting session cookie without Secure flag")
 	}
-	// SameSite=Lax is used intentionally instead of adding a separate CSRF
-	// token. Lax prevents cross-site POST requests from sending the cookie,
-	// which covers the primary CSRF vector.
+	// SameSite=Lax keeps the cookie out of cross-site POST requests. Those from
+	// other hosts under the same domain are refused by auth.DenyCrossOrigin.
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    rawToken,

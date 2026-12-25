@@ -59,7 +59,8 @@ oidc:
   # email_verified_required: true            # Reject unverified emails (disable only for IdPs that omit the claim).
 
 # CORS allowed origins. Defaults to localhost dev origins when empty.
-# For production, specify the allowed origins explicitly.
+# For production, specify the allowed origins explicitly. With auth enabled,
+# writes from a web page on any other origin than the API's own are refused.
 cors_allowed_origins:
   # - "https://taillight.example.com"
   # - "https://admin.example.com"

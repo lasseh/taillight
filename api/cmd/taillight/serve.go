@@ -706,6 +706,9 @@ func setupRouter(
 		AllowCredentials: len(corsOrigins) > 0 && !hasWildcard,
 		MaxAge:           300,
 	}))
+	if cfg.AuthEnabled {
+		r.Use(auth.DenyCrossOrigin)
+	}
 
 	if cfg.DemoMode {
 		logger.Warn("demo mode enabled — all write endpoints return 403")

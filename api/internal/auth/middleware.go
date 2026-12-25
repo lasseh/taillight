@@ -260,6 +260,25 @@ func DenyWrites(exempt ...string) func(http.Handler) http.Handler {
 	}
 }
 
+// DenyCrossOrigin refuses writes that a browser sends for a page of another
+// origin. The session cookie's SameSite=Lax does not stop those from hosts under
+// the same domain. It must run after the CORS handler, whose answer tells which
+// origins may send credentials. A request with a Bearer token and no session
+// cookie passes: browsers never add such a token on their own.
+func DenyCrossOrigin(next http.Handler) http.Handler {
+	protection := http.NewCrossOriginProtection()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, noCookie := r.Cookie("tl_session")
+		trusted := w.Header().Get("Access-Control-Allow-Credentials") == "true" ||
+			(noCookie != nil && extractBearer(r) != "")
+		if !trusted && protection.Check(r) != nil {
+			httputil.WriteError(w, http.StatusForbidden, "cross_origin", "request from another origin refused")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // isPrivateIP reports whether the host portion of addr (host:port or bare IP)
 // belongs to a private or loopback range (RFC 1918, RFC 4193, loopback).
 func isPrivateIP(addr string) bool {

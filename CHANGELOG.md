@@ -21,6 +21,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 - An API key with the `admin` scope that belongs to an LDAP or OIDC account now stops working 30 days after its owner's last login, and works again when they log in. An admin who is removed from the directory loses such a key this way. For automation that needs an admin key, make the key with a local account. Keys with only `read` or `ingest` are not affected.
 - Behind the bundled frontend, all users share one login limit until the API knows about it. Copy `REAL_IP_HEADER=X-Real-IP` and `TRUSTED_PROXIES=frontend` from `.env.example` into your `.env`. A new install has them.
 - Migration 000033 drops the unused `search_vector` column from `applog_events`. A build from before v0.2.0 still searches with it, so after a rollback that far, application log search finds nothing.
+- A reverse proxy in front of Taillight must pass on the `Host` header, with the port if it is not the default one. Without it, logging in over plain HTTP can now answer 403. The bundled `frontend/nginx.conf` and `docs/nginx-reverse-proxy-docker.conf` do this. If your web UI is on another origin than the API, that origin must be in `cors_allowed_origins`.
 
 ### Changed
 
@@ -47,6 +48,10 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 - One sender with many or very long made-up message IDs can no longer fill the memory of the API during an AI analysis.
 - In demo mode, visitors behind a reverse proxy can no longer send application logs when `REAL_IP_HEADER` or `TRUSTED_PROXIES` is missing or wrong. Requests with an `X-Real-IP` header are refused.
 - The automatic page reload after an upgrade always stays on Taillight's own site.
+
+### Security
+
+- With authentication on, the API refuses changes that a web page on another origin sends with a visitor's browser, also from other hosts under the same domain. SDKs, scripts and API keys work as before.
 
 ## [v0.2.0] - 2026-12-24
 
