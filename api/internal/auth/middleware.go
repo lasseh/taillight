@@ -235,6 +235,9 @@ func hasScope(scopes []string, target string) bool {
 // TCP peer) and the raw TCP peer must be private: the resolved IP alone is
 // forgeable when a peer bypasses the proxy, and the raw peer alone is the
 // proxy's (private) address for internet clients behind a containerized proxy.
+// A request with X-Real-IP came through a reverse proxy, so it is refused too:
+// without real_ip_header, or with wrong trusted proxies, both addresses are the
+// proxy's.
 func DenyWrites(exempt ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -245,6 +248,7 @@ func DenyWrites(exempt ...string) func(http.Handler) http.Handler {
 			}
 			for _, path := range exempt {
 				if r.URL.Path == path &&
+					r.Header.Get("X-Real-IP") == "" &&
 					isPrivateIP(middleware.GetClientIP(r.Context())) &&
 					isPrivateIP(r.RemoteAddr) {
 					next.ServeHTTP(w, r)

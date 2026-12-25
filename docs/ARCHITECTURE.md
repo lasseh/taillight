@@ -129,7 +129,7 @@ The server uses `go-chi/chi/v5` as its router, configured in `setupRouter` (`cmd
 | `middleware.Recoverer` | Catches panics, returns 500 |
 | `handler.SecurityHeaders` | CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, HSTS |
 | `cors.Handler` | CORS with configurable allowed origins |
-| `auth.DenyWrites` | Demo mode only: non-GET requests return 403 (ingest exempt from private IPs) |
+| `auth.DenyWrites` | Demo mode only: non-GET requests return 403 (ingest exempt from private IPs, unless the request came through a reverse proxy) |
 
 **Route groups by auth scope:**
 
@@ -705,7 +705,7 @@ The frontend's nginx serves its own header set plus a report-only CSP (see Deplo
 
 ### Demo Mode
 
-`demo_mode: true` makes the API read-only: every non-GET request returns 403, except the ingest endpoint from private/loopback addresses (so the demo's loadgen containers keep working while the internet cannot write).
+`demo_mode: true` makes the API read-only: every non-GET request returns 403, except the ingest endpoint from private/loopback addresses without an `X-Real-IP` header (so the demo's loadgen containers keep working while the internet cannot write).
 
 ### Rate Limiting (nginx)
 

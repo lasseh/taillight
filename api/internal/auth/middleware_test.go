@@ -569,7 +569,7 @@ func TestDenyWritesRawPeerCheck(t *testing.T) {
 	}{
 		{"private header from public peer blocked", "203.0.113.50:12345", "10.0.0.1", http.StatusForbidden},
 		{"public header from private peer blocked", "172.18.0.5:12345", "203.0.113.9", http.StatusForbidden},
-		{"private header from private peer allowed", "172.18.0.5:12345", "10.0.0.1", http.StatusOK},
+		{"any header means a proxy, so it is blocked", "172.18.0.5:12345", "10.0.0.1", http.StatusForbidden},
 	}
 
 	for _, tt := range tests {
@@ -589,6 +589,25 @@ func TestDenyWritesRawPeerCheck(t *testing.T) {
 				t.Errorf("got status %d, want %d", rec.Code, tt.wantStatus)
 			}
 		})
+	}
+}
+
+// TestDenyWritesBehindUnconfiguredProxy covers a demo without real_ip_header:
+// the resolved address is then the proxy's own, private one.
+func TestDenyWritesBehindUnconfiguredProxy(t *testing.T) {
+	handler := middleware.ClientIPFromRemoteAddr(DenyWrites("/api/v1/applog/ingest")(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })))
+	for realIP, want := range map[string]int{"203.0.113.9": http.StatusForbidden, "": http.StatusOK} {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/applog/ingest", nil)
+		req.RemoteAddr = "172.18.0.5:12345"
+		if realIP != "" {
+			req.Header.Set("X-Real-IP", realIP)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("X-Real-IP %q: status %d, want %d", realIP, rec.Code, want)
+		}
 	}
 }
 
