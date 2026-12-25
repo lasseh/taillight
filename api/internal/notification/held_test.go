@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sony/gobreaker/v2"
 
@@ -266,6 +267,37 @@ func TestHeld_MostSevereIsShown(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestHeld_LongFloodDoesNotHideRule: a flood of a higher severity, with long
+// messages and host names, leaves another rule's alert within what ntfy and
+// Slack show of a message.
+func TestHeld_LongFloodDoesNotHideRule(t *testing.T) {
+	var h heldAlerts
+	hold := func(p Payload, severity int) {
+		h.add(heldAlerts{
+			alerts: 1, events: 1, worst: trimForDigest(p),
+			rules: []heldRule{{p.RuleName, 1, []heldGroup{{p.GroupKey, severity}}}},
+		})
+	}
+	for i := range 2 * maxHeldNames {
+		p := hostAlert(fmt.Sprintf("%d-%s", i, strings.Repeat("x", 250)))
+		p.RuleName = "Login failures"
+		p.SrvlogEvent.Message = strings.Repeat("æ", 2000)
+		hold(p, 0)
+	}
+	core := hostAlert("core-1")
+	core.RuleName = "Core down"
+	core.SrvlogEvent.Severity = 2
+	hold(core, 2)
+
+	msg := h.payload().SrvlogEvent.Message
+	if i := strings.Index(msg, "\nCore down (1): core-1\n"); i < 0 || i > 2800 {
+		t.Errorf("the other rule's alert is at byte %d of %d, want it before 2800", i, len(msg))
+	}
+	if !utf8.ValidString(msg[:2800]) {
+		t.Error("the shown event is cut within a character")
 	}
 }
 

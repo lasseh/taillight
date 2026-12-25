@@ -1,7 +1,6 @@
 package notification
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +22,9 @@ const (
 	// maxHeldNames is how many groups of a rule the message about held alerts
 	// names.
 	maxHeldNames = 20
+	// maxHeldText is how many bytes of the shown event that message keeps, so
+	// that ntfy and Slack, which cut it at about 2900, still show the rules.
+	maxHeldText = 1000
 )
 
 // heldAlerts are the alerts a channel could not take one by one. They go out
@@ -36,10 +38,9 @@ type heldAlerts struct {
 
 // heldRule is a rule with alerts among the held ones.
 type heldRule struct {
-	name     string
-	severity int // of its most severe alert
-	alerts   int
-	groups   []heldGroup // most severe first, at most maxHeldNames
+	name   string
+	alerts int
+	groups []heldGroup // most severe first, at most maxHeldNames
 }
 
 type heldGroup struct {
@@ -69,7 +70,6 @@ func (h *heldAlerts) add(o heldAlerts) {
 // add counts o, held alerts of the same rule, into r.
 func (r *heldRule) add(o heldRule) {
 	r.alerts += o.alerts
-	r.severity = min(r.severity, o.severity)
 	for _, g := range o.groups {
 		if i := slices.IndexFunc(r.groups, func(have heldGroup) bool { return have.name == g.name }); i >= 0 {
 			r.groups[i].severity = min(r.groups[i].severity, g.severity)
@@ -96,16 +96,14 @@ func payloadSeverity(p Payload) int {
 }
 
 // payload is the most severe held alert, with the others described around its
-// message, so that every backend and webhook template can show it. The group
-// names come last, those of the rule with the most alerts at the very end:
-// senders choose them, and backends cut a long message there.
+// message, so that every backend and webhook template can show it. The rule with
+// the most alerts comes last: senders choose the severity and the names, and
+// backends cut a long message at the end.
 func (h *heldAlerts) payload() Payload {
 	before := fmt.Sprintf("%d alerts were held back because the channel was over its limit or down. The notification log lists each one.\nMost severe: ", h.alerts)
 
 	var after strings.Builder
-	rules := slices.SortedStableFunc(slices.Values(h.rules), func(a, b heldRule) int {
-		return cmp.Or(a.severity-b.severity, a.alerts-b.alerts)
-	})
+	rules := slices.SortedStableFunc(slices.Values(h.rules), func(a, b heldRule) int { return a.alerts - b.alerts })
 	for _, r := range rules {
 		names := make([]string, len(r.groups))
 		for i, g := range r.groups {
@@ -125,18 +123,26 @@ func (h *heldAlerts) payload() Payload {
 	switch {
 	case p.SrvlogEvent != nil:
 		ev := *p.SrvlogEvent
-		ev.Message = before + ev.Message + after.String()
+		ev.Message = before + heldText(ev.Message) + after.String()
 		p.SrvlogEvent = &ev
 	case p.NetlogEvent != nil:
 		ev := *p.NetlogEvent
-		ev.Message = before + ev.Message + after.String()
+		ev.Message = before + heldText(ev.Message) + after.String()
 		p.NetlogEvent = &ev
 	case p.AppLogEvent != nil:
 		ev := *p.AppLogEvent
-		ev.Msg = before + ev.Msg + after.String()
+		ev.Msg = before + heldText(ev.Msg) + after.String()
 		p.AppLogEvent = &ev
 	}
 	return p
+}
+
+// heldText cuts the shown event's text at maxHeldText.
+func heldText(s string) string {
+	if len(s) <= maxHeldText {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxHeldText], "") + "..."
 }
 
 const heldRuleName = "held-back alerts"
@@ -165,11 +171,10 @@ func (e *Engine) stopWaiting(channelID int64) {
 // holdBack adds an alert to the ones the channel sends together. The first one
 // stays to send them all, so each channel has at most one sender.
 func (e *Engine) holdBack(ctx context.Context, channelID int64, payload Payload) {
-	severity := payloadSeverity(payload)
 	one := heldAlerts{
 		alerts: 1,
 		events: payload.EventCount,
-		rules:  []heldRule{{payload.RuleName, severity, 1, []heldGroup{{payload.GroupKey, severity}}}},
+		rules:  []heldRule{{payload.RuleName, 1, []heldGroup{{payload.GroupKey, payloadSeverity(payload)}}}},
 		worst:  trimForDigest(payload),
 	}
 
