@@ -1727,6 +1727,34 @@ func TestIntegration_GetNewMsgIDs(t *testing.T) {
 	}
 }
 
+// TestIntegration_GetNewMsgIDsIsBounded verifies that neither the number nor
+// the length of made-up signatures decides how much an analysis reads.
+func TestIntegration_GetNewMsgIDsIsBounded(t *testing.T) {
+	pool := testPool(t)
+	truncate(t, pool, "netlog_events")
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	insertSyslogEvent(t, pool, "netlog", now, "host-a", strings.Repeat("A", 2000), 4, "long signature")
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO netlog_events (received_at, reported_at, hostname, fromhost_ip, severity, facility, msgid, message)
+		 SELECT $1, $1, 'host-a', '192.0.2.1', 4, 23, 'SIG_' || i, 'm' FROM generate_series(1, $2::int) i`,
+		now, newMsgIDRowLimit); err != nil {
+		t.Fatalf("insert signatures: %v", err)
+	}
+
+	got, err := NewStore(pool).GetNewMsgIDs(ctx, model.AnalysisScope{Feed: "netlog"}, now.Add(-time.Hour), now.Add(-2*time.Hour))
+	if err != nil {
+		t.Fatalf("GetNewMsgIDs: %v", err)
+	}
+	if len(got) != newMsgIDRowLimit {
+		t.Errorf("got %d signatures, want %d", len(got), newMsgIDRowLimit)
+	}
+	if len(got[0]) != 255 {
+		t.Errorf("longest signature is %d characters, want 255", len(got[0]))
+	}
+}
+
 // TestIntegration_GetEventClusters checks that a cluster is one signature sent
 // by several hosts in one window. 5000 one-event hosts whose names sort first
 // must not hide the busy real ones, a recurring signature leaves room for the
