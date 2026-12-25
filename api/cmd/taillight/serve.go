@@ -663,10 +663,10 @@ func setupRouter(
 ) chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(clientIPMiddleware(cfg))
+	r.Use(clientIPMiddleware(cfg, logger))
 	if cfg.RealIPHeader == "" {
 		logger.Warn("real_ip_header not set — client IP resolves to the TCP peer; set real_ip_header (e.g. X-Real-IP) when behind a reverse proxy")
-	} else if len(cfg.TrustedProxies) == 0 {
+	} else if len(cfg.TrustedProxies) == 0 && len(cfg.TrustedProxyHosts) == 0 {
 		logger.Warn("trusted_proxies not set — real_ip_header is trusted from any TCP peer; set trusted_proxies if the API is reachable without the proxy")
 	}
 	r.Use(handler.RequestLogger)

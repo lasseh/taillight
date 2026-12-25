@@ -299,8 +299,8 @@ Passwords, ports, and feature toggles that change between environments. Docker C
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `AUTH_ENABLED` | `true` | Enable authentication (sessions + API keys) |
 | `DEMO_MODE` | `false` | Read-only demo mode: all write endpoints return 403 |
-| `REAL_IP_HEADER` | *(empty)* | Trusted client-IP header set by your reverse proxy (e.g. `X-Real-IP`). Empty = use `real_ip_header` from `config.yml`; empty there too = trust only the TCP peer. |
-| `TRUSTED_PROXIES` | *(empty)* | Proxy CIDRs or bare IPs allowed to set `REAL_IP_HEADER`, separated by spaces (a comma-separated list stops startup), e.g. `172.18.0.0/16 127.0.0.1`. Empty = use `trusted_proxies` from `config.yml`. Required when `REAL_IP_HEADER` is set: if neither lists a proxy, the API stops at startup. |
+| `REAL_IP_HEADER` | `X-Real-IP` in `.env.example`, else *(empty)* | Trusted client-IP header set by your reverse proxy (e.g. `X-Real-IP`). Empty = use `real_ip_header` from `config.yml`; empty there too = trust only the TCP peer. |
+| `TRUSTED_PROXIES` | `frontend` in `.env.example`, else *(empty)* | Proxy CIDRs, bare IPs or host names allowed to set `REAL_IP_HEADER`, separated by spaces (a comma-separated list stops startup), e.g. `frontend 127.0.0.1`. Empty = use `trusted_proxies` from `config.yml`. Required when `REAL_IP_HEADER` is set: if neither lists a proxy, the API stops at startup. |
 | `API_URL` | *(empty)* | Frontend API URL (empty = same-origin proxy via nginx) |
 
 ### `api/config.yml` -- application tuning
@@ -322,7 +322,7 @@ Boolean settings, in `.env` or `config.yml`, accept `true`, `false`, `1`, `0`, `
 | Key | Default | Description |
 |-----|---------|-------------|
 | `real_ip_header` | `""` | Trusted single-IP header the reverse proxy overwrites (e.g. `X-Real-IP`). Empty = trust only the TCP peer. |
-| `trusted_proxies` | `[]` | CIDRs (or bare IPs) of proxies allowed to set `real_ip_header`. When set, the header is honored only for requests whose TCP peer is inside the list. Empty = header trusted from any peer. Set it whenever `real_ip_header` is set. |
+| `trusted_proxies` | `[]` | CIDRs, bare IPs or host names of proxies allowed to set `real_ip_header`. When set, the header is honored only for requests whose TCP peer is inside the list. Empty = header trusted from any peer. Set it whenever `real_ip_header` is set. |
 
 #### CORS
 

@@ -19,10 +19,12 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 ### Upgrading
 
 - An API key with the `admin` scope that belongs to an LDAP or OIDC account now stops working 30 days after its owner's last login, and works again when they log in. An admin who is removed from the directory loses such a key this way. For automation that needs an admin key, make the key with a local account. Keys with only `read` or `ingest` are not affected.
+- Behind the bundled frontend, all users share one login limit until the API knows about it. Copy `REAL_IP_HEADER=X-Real-IP` and `TRUSTED_PROXIES=frontend` from `.env.example` into your `.env`. A new install has them.
 - Migration 000033 drops the unused `search_vector` column from `applog_events`. A build from before v0.2.0 still searches with it, so after a rollback that far, application log search finds nothing.
 
 ### Changed
 
+- `TRUSTED_PROXIES` and `trusted_proxies` also take host names, such as a Docker Compose service, and `.env.example` now trusts the bundled frontend.
 - Alerts over a channel's rate limit are no longer lost. The channel sends them as one message a minute, which gives their number, the hosts and the latest event. The same goes for alerts past the first 20 that wait while a channel is down. Scheduled summaries and analysis reports are no longer limited.
 - When a rule tracks more than 10,000 hosts, new ones share one alert and its digests. Before, they were dropped without a trace.
 - The notification log shows a general reason for a failed attempt, such as `connection failed`. The full error, which can name internal hosts, is in the server log.

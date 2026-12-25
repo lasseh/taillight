@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -36,7 +37,8 @@ type Config struct {
 	DemoMode               bool           // When true, all write endpoints return 403 Forbidden.
 	CookieSecure           bool           // When true, force Secure flag on session cookies regardless of X-Forwarded-Proto.
 	RealIPHeader           string         // Trusted single-IP header the reverse proxy overwrites (e.g. "X-Real-IP"). Empty = trust only the TCP peer (no proxy).
-	TrustedProxies         []netip.Prefix // CIDRs (or bare IPs) of proxies allowed to set RealIPHeader. Empty = header trusted from any peer.
+	TrustedProxies         []netip.Prefix // CIDRs (or bare IPs) of proxies allowed to set RealIPHeader. Empty, with TrustedProxyHosts empty too = header trusted from any peer.
+	TrustedProxyHosts      []string       // Host names of such proxies, for addresses that change, e.g. a compose service.
 	NotificationBufferSize int            // LISTEN/NOTIFY channel buffer size (0 = default 1024).
 	NotificationWorkers    int            // Number of goroutines consuming LISTEN/NOTIFY events (0 = default 4).
 	JuniperRefPath         string         // Directory containing Juniper syslog reference XLSX files for startup auto-import. Empty disables.
@@ -320,7 +322,7 @@ func Load(configFile ...string) (Config, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
-	trustedProxies, err := parseTrustedProxies(v.GetStringSlice("trusted_proxies"))
+	trustedProxies, trustedProxyHosts, err := parseTrustedProxies(v.GetStringSlice("trusted_proxies"))
 	if err != nil {
 		return Config{}, err
 	}
@@ -330,7 +332,7 @@ func Load(configFile ...string) (Config, error) {
 	// ignores, so a non-empty value is exactly a header viper read from the
 	// environment. A header set only in the config file keeps loading without
 	// trusted_proxies; serve warns about it.
-	if os.Getenv("REAL_IP_HEADER") != "" && len(trustedProxies) == 0 {
+	if os.Getenv("REAL_IP_HEADER") != "" && len(trustedProxies) == 0 && len(trustedProxyHosts) == 0 {
 		return Config{}, errors.New("REAL_IP_HEADER is set but no trusted proxies are configured: set TRUSTED_PROXIES (or trusted_proxies in config.yml) to the addresses of the proxies that send the header")
 	}
 
@@ -393,6 +395,7 @@ func Load(configFile ...string) (Config, error) {
 		CookieSecure:           getBool("cookie_secure"),
 		RealIPHeader:           v.GetString("real_ip_header"),
 		TrustedProxies:         trustedProxies,
+		TrustedProxyHosts:      trustedProxyHosts,
 		NotificationBufferSize: getInt("notification_buffer_size"),
 		NotificationWorkers:    getInt("notification_workers"),
 		MetricsAddr:            v.GetString("metrics_addr"),
@@ -514,22 +517,30 @@ func Load(configFile ...string) (Config, error) {
 	return cfg, nil
 }
 
-// parseTrustedProxies converts trusted_proxies entries (CIDRs or bare IPs)
-// into prefixes; a bare IP becomes a single-address prefix.
-func parseTrustedProxies(entries []string) ([]netip.Prefix, error) {
-	prefixes := make([]netip.Prefix, 0, len(entries))
+// proxyHostName matches a host name whose last label has a letter, so that a
+// mistyped address is an error and not a name.
+var proxyHostName = regexp.MustCompile(`^([A-Za-z0-9_-]+\.)*[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*$`)
+
+// parseTrustedProxies converts trusted_proxies entries (CIDRs, bare IPs or
+// host names) into prefixes and names; a bare IP becomes a single-address
+// prefix.
+func parseTrustedProxies(entries []string) (prefixes []netip.Prefix, hosts []string, err error) {
 	for _, entry := range entries {
 		p, err := netip.ParsePrefix(entry)
 		if err != nil {
+			if proxyHostName.MatchString(entry) {
+				hosts = append(hosts, entry)
+				continue
+			}
 			addr, addrErr := netip.ParseAddr(entry)
 			if addrErr != nil {
-				return nil, fmt.Errorf("parse trusted_proxies entry %q: %w", entry, err)
+				return nil, nil, fmt.Errorf("parse trusted_proxies entry %q: %w", entry, err)
 			}
 			p = netip.PrefixFrom(addr, addr.BitLen())
 		}
 		prefixes = append(prefixes, p.Masked())
 	}
-	return prefixes, nil
+	return prefixes, hosts, nil
 }
 
 func parseLogLevel(s string) slog.Level {

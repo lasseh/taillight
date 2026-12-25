@@ -672,7 +672,7 @@ A read or ingest key reaches no account write: it cannot change its owner's emai
 
 ### Client IP & Trusted Proxies
 
-Client IPs feed the login rate limiter, applog `source_ip` attribution, the demo-mode write gate, and the per-client SSE cap. Resolution is spoof-resistant: with no proxy, only the TCP peer is trusted; behind a proxy, set `real_ip_header` (e.g. `X-Real-IP`) and list the proxy addresses in `trusted_proxies` so the header is honored only from those peers.
+Client IPs feed the login rate limiter, applog `source_ip` attribution, the demo-mode write gate, and the per-client SSE cap. Resolution is spoof-resistant: with no proxy, only the TCP peer is trusted; behind a proxy, set `real_ip_header` (e.g. `X-Real-IP`) and list the proxies in `trusted_proxies`, by address or host name, so the header is honored only from those peers. Names are looked up every 10 seconds. `.env.example` trusts the bundled `frontend` service.
 
 ### CORS
 
