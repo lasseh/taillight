@@ -46,11 +46,11 @@ const (
 )
 
 // loginRateLimiter is a per-IP rate limiter for the login endpoint.
-var loginRL = newIPRateLimiter(loginRateLimit, loginRateBurst, loginLimiterTTL)
+var loginRL = newIPRateLimiter()
 
 // passwordRL limits checks of the current password, per user ID, so that a
 // session is no way around the login limit.
-var passwordRL = newIPRateLimiter(loginRateLimit, loginRateBurst, loginLimiterTTL)
+var passwordRL = newIPRateLimiter()
 
 type ipRateLimiter struct {
 	mu       sync.Mutex
@@ -65,12 +65,12 @@ type ipLimiterEntry struct {
 	lastSeen time.Time
 }
 
-func newIPRateLimiter(r rate.Limit, burst int, ttl time.Duration) *ipRateLimiter {
+func newIPRateLimiter() *ipRateLimiter {
 	rl := &ipRateLimiter{
 		limiters: make(map[string]*ipLimiterEntry),
-		rate:     r,
-		burst:    burst,
-		ttl:      ttl,
+		rate:     loginRateLimit,
+		burst:    loginRateBurst,
+		ttl:      loginLimiterTTL,
 	}
 	go rl.evictLoop()
 	return rl

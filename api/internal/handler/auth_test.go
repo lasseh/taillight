@@ -433,7 +433,7 @@ func (downDirectory) Authenticate(context.Context, string, string) (*ldap.Result
 // their password is wrong, and a local account still logs in.
 func TestLogin_DirectoryDown(t *testing.T) {
 	shared := loginRL // spent by the other login tests
-	loginRL = newIPRateLimiter(loginRateLimit, loginRateBurst, loginLimiterTTL)
+	loginRL = newIPRateLimiter()
 	t.Cleanup(func() { loginRL = shared })
 	for _, tt := range []struct {
 		name, password string
@@ -461,7 +461,7 @@ func TestLogin_DirectoryDown(t *testing.T) {
 // field, and the API's own log can be shipped into applog.
 func TestLoginDoesNotLogUnknownNames(t *testing.T) {
 	shared := loginRL // spent by the other login tests
-	loginRL = newIPRateLimiter(loginRateLimit, loginRateBurst, loginLimiterTTL)
+	loginRL = newIPRateLimiter()
 	t.Cleanup(func() { loginRL = shared })
 
 	for name, tt := range map[string]struct {

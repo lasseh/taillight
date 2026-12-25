@@ -179,7 +179,8 @@ func TestSSEStreamer_BackfillTakesReadSlot(t *testing.T) {
 	s.reads, s.backfillTimeout = reads, 50*time.Millisecond
 
 	sink := &recordSink{}
-	if s.backfill(context.Background(), sink, model.SrvlogFilter{}, 1, "user:1"); !busy {
+	s.backfill(context.Background(), sink, model.SrvlogFilter{}, 1, "user:1")
+	if !busy {
 		t.Error("the query ran without a read slot")
 	}
 	release, err := reads.acquire(context.Background(), "user:1")
