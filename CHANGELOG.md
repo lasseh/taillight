@@ -23,7 +23,6 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 ### Changed
 
 - Application log ingest answers 202 instead of 400 for `attrs` that are too large or hold a number the database cannot store. It stores `_attrs_dropped_bytes` in their place and keeps the entry and the rest of the batch. The API logs a warning.
-- A failed login no longer logs the typed username when no such account exists, because people type passwords there. The address is still logged. The same goes for the line about an unreachable LDAP server.
 - ntfy messages for application logs now show the error behind the event, from its `err` or `error` attribute.
 
 ### Fixed

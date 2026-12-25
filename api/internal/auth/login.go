@@ -55,11 +55,6 @@ var ErrDirectoryDown = errors.New("login directory is not answering")
 // Unwrap makes errors.Is(err, ErrInvalidCredentials) hold.
 func (e *DeniedError) Unwrap() error { return ErrInvalidCredentials }
 
-// ReasonUnknownUser is the DeniedError reason when no account has the typed
-// name. That name can be a password typed in the wrong field, so callers must
-// not log it.
-const ReasonUnknownUser = "unknown user"
-
 func denied(reason string) error { return &DeniedError{Reason: reason} }
 
 // LoginStore is the user lookup and provisioning surface login resolution
@@ -172,8 +167,7 @@ func (l *Login) directory(ctx context.Context, logger *slog.Logger, username, pa
 		DummyCheckPassword(password)
 		return model.User{}, false, denied("LDAP wrong password")
 	default:
-		// Without the username: nobody has checked that it is one.
-		logger.Error("login: LDAP error, falling back to local auth", "err", err)
+		logger.Error("login: LDAP error, falling back to local auth", "err", err, "username", username)
 		return model.User{}, false, ErrDirectoryDown
 	}
 }
@@ -185,7 +179,7 @@ func (l *Login) local(ctx context.Context, username, password string) (model.Use
 	user, err := l.store.GetUserByUsername(ctx, username)
 	if errors.Is(err, pgx.ErrNoRows) {
 		DummyCheckPassword(password)
-		return model.User{}, denied(ReasonUnknownUser)
+		return model.User{}, denied("unknown user")
 	}
 	if err != nil {
 		return model.User{}, fmt.Errorf("get user failed: %w", err)
