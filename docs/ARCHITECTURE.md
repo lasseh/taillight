@@ -256,7 +256,7 @@ Authentication is handled by `internal/auth/middleware.go`:
 
 **Two auth mechanisms:**
 
-1. **Session cookies** -- `tl_session` cookie contains a random token. The SHA-256 hash is stored in the `sessions` table. Sessions of local accounts live 30 days; LDAP and OIDC sessions live 12 hours, so access the directory withdraws ends within that time. Sessions are pruned to the 10 most recent per user, and expired rows are cleaned every 15 minutes.
+1. **Session cookies** -- `tl_session` cookie contains a random token. The SHA-256 hash is stored in the `sessions` table. Sessions of local accounts live 30 days; LDAP and OIDC sessions live 12 hours, so access the directory withdraws ends within that time. An admin-scope API key of an LDAP or OIDC account works for 30 days after its owner's last login. Sessions are pruned to the 10 most recent per user, and expired rows are cleaned every 15 minutes.
 2. **API keys** -- `Authorization: Bearer tl_...` header. Keys are 43 base62 characters with a `tl_` prefix. The SHA-256 hash is stored in `api_keys`. Keys carry scopes (`read`, `ingest`, `admin`).
 
 **Middleware chain:**

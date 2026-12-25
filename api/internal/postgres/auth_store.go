@@ -609,6 +609,12 @@ func (s *AuthStore) CreateAPIKey(ctx context.Context, user model.User, name, key
 	return k, nil
 }
 
+// externalAdminKeyDays is how long after its owner's last login an admin-scope
+// key of an LDAP or OIDC account works. Taillight learns that the directory
+// has withdrawn somebody only when they log in, so without this an admin who
+// left would keep access through a key.
+const externalAdminKeyDays = 30
+
 // GetAPIKeyByHash looks up an active API key by its SHA-256 hash.
 // Returns pgx.ErrNoRows if the key is revoked, expired, or the user is inactive.
 func (s *AuthStore) GetAPIKeyByHash(ctx context.Context, keyHash string) (model.APIKeyWithUser, error) {
@@ -622,8 +628,11 @@ func (s *AuthStore) GetAPIKeyByHash(ctx context.Context, keyHash string) (model.
 		 WHERE k.key_hash = $1
 		   AND k.revoked_at IS NULL
 		   AND (k.expires_at IS NULL OR k.expires_at > now())
-		   AND u.is_active = true`,
-		keyHash,
+		   AND u.is_active = true
+		   AND (u.auth_source = 'local'
+		        OR NOT 'admin' = ANY(k.scopes)
+		        OR u.last_login_at > now() - make_interval(days => $2))`,
+		keyHash, externalAdminKeyDays,
 	).Scan(
 		&kw.Key.ID, &kw.Key.UserID, &kw.Key.Name, &kw.Key.KeyHash, &kw.Key.KeyPrefix, &kw.Key.Scopes,
 		&kw.Key.ExpiresAt, &kw.Key.RevokedAt, &kw.Key.LastUsedAt, &kw.Key.CreatedAt,

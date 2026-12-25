@@ -18,6 +18,7 @@ release moves its entries under a new `## [vX.Y.Z] - YYYY-MM-DD` heading.
 
 ### Upgrading
 
+- An API key with the `admin` scope that belongs to an LDAP or OIDC account now stops working 30 days after its owner's last login, and works again when they log in. An admin who is removed from the directory loses such a key this way. For automation that needs an admin key, make the key with a local account. Keys with only `read` or `ingest` are not affected.
 - Migration 000033 drops the unused `search_vector` column from `applog_events`. A build from before v0.2.0 still searches with it, so after a rollback that far, application log search finds nothing.
 
 ### Changed

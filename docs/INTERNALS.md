@@ -440,7 +440,7 @@ func GenerateAPIKey() (fullKey, hash, prefix string, err error) {
 
 The full key is shown once at creation time. The database stores only the SHA-256 hash and a 10-character display prefix for identification.
 
-API keys have scopes (`read`, `ingest`, `admin`), optional expiration, and can be revoked. `last_used_at` is touched asynchronously via the same touch worker. Keys are minted through `POST /auth/keys` from a session only (`RequireSession`), or with the `taillight apikey` CLI; a key cannot mint another key, so revoking or expiring a key leaves no child key behind. User management and password changes are session-only for the same reason.
+API keys have scopes (`read`, `ingest`, `admin`), optional expiration, and can be revoked. An admin-scope key of an LDAP or OIDC account answers 401 when its owner has not logged in for 30 days (`externalAdminKeyDays`), because the directory is asked only at login; the next login makes it work again. Read and ingest keys are not affected. `last_used_at` is touched asynchronously via the same touch worker. Keys are minted through `POST /auth/keys` from a session only (`RequireSession`), or with the `taillight apikey` CLI; a key cannot mint another key, so revoking or expiring a key leaves no child key behind. User management and password changes are session-only for the same reason.
 
 ### LDAP authentication (optional)
 
