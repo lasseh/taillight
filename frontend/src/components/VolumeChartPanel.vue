@@ -32,7 +32,7 @@ function escapeHtml(s: string): string {
 const x = (d: VolumeDataRecord) => d.x
 
 const yAccessors = computed(() =>
-  props.keys.map((k) => (d: VolumeDataRecord) => (d[k] as number) ?? 0),
+  props.keys.map((k) => (d: VolumeDataRecord) => d.groups.get(k) ?? 0),
 )
 
 function colorAccessor(_d: VolumeDataRecord, i: number) {
@@ -43,7 +43,7 @@ function crosshairTemplate(d: VolumeDataRecord) {
   const date = new Date(d.x)
   const lines = props.keys
     .map((k, i) => {
-      const v = (d[k] as number) ?? 0
+      const v = d.groups.get(k) ?? 0
       if (v === 0) return ''
       const color = accentColors.value[i % accentColors.value.length]
       return `<div><span style="color:${color}">●</span> ${escapeHtml(k)}: <b>${v}</b></div>`
@@ -57,15 +57,15 @@ function crosshairTemplate(d: VolumeDataRecord) {
 }
 
 // --- Hover state for individual charts ---
-const hovered = ref<Record<string, VolumeDataRecord | null>>({})
+const hovered = ref(new Map<string, VolumeDataRecord>())
 
 function singleYAccessor(key: string) {
-  return [(d: VolumeDataRecord) => (d[key] as number) ?? 0]
+  return [(d: VolumeDataRecord) => d.groups.get(key) ?? 0]
 }
 
 function singleTracker(key: string) {
   return (d: VolumeDataRecord) => {
-    hovered.value[key] = d
+    hovered.value.set(key, d)
     return ''
   }
 }
@@ -116,18 +116,18 @@ function singleTracker(key: string) {
         />
         {{ name }}
         <span
-          v-if="hovered[name]"
+          v-if="hovered.has(name)"
           class="pointer-events-none absolute inset-x-0 text-center font-normal normal-case tracking-normal"
         >
-          <span class="text-t-fg-dark">{{ formatHoverTime(hovered[name]!.x) }} - </span>
+          <span class="text-t-fg-dark">{{ formatHoverTime(hovered.get(name)!.x) }} - </span>
           <span class="font-bold" :style="{ color: accentColors[i % accentColors.length] }">{{
-            hovered[name]![name] ?? 0
+            hovered.get(name)!.groups.get(name) ?? 0
           }}</span>
         </span>
       </h3>
       <div
         class="hide-tooltip bg-t-bg-dark border-t-border rounded border p-2"
-        @mouseleave="hovered[name] = null"
+        @mouseleave="hovered.delete(name)"
       >
         <VisXYContainer
           :data="chartData"

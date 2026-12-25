@@ -46,17 +46,12 @@ export function createVolumeStore<K extends string>(
       return hasOther ? [...sorted, OTHER_GROUP] : sorted
     })
 
-    /** Flat records for Unovis charts. */
+    /** Records for Unovis charts. */
     const chartData = computed<VolumeDataRecord[]>(() =>
       buckets.value.map((b) => {
-        const rec: VolumeDataRecord = {
-          x: new Date(b.time).getTime(),
-          total: b.total,
-        }
-        for (const g of groups.value) {
-          rec[g] = g === OTHER_GROUP ? b.other : (b.by_host[g] ?? 0)
-        }
-        return rec
+        const counts = new Map(Object.entries(b.by_host))
+        if (b.other > 0) counts.set(OTHER_GROUP, b.other)
+        return { x: new Date(b.time).getTime(), total: b.total, groups: counts }
       }),
     )
 

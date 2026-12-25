@@ -12,11 +12,12 @@ export interface VolumeResponse {
   data: VolumeBucket[]
 }
 
-/** Flat record for Unovis charts: x (epoch ms), total, and dynamic host keys. */
+/** Record for Unovis charts. Senders choose the group names, so the counts have
+ * their own object, away from x (epoch ms) and total. */
 export interface VolumeDataRecord {
   x: number
   total: number
-  [host: string]: number
+  groups: Map<string, number>
 }
 
 export interface SeverityCount {
