@@ -456,6 +456,12 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 	}
 
 	maxAttempts := len(retrySchedule) + 1
+	waiting := false // in one of the channel's places for alerts that retry
+	defer func() {
+		if waiting {
+			e.stopWaiting(ch.ID)
+		}
+	}()
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if ctx.Err() != nil {
@@ -510,11 +516,10 @@ func (e *Engine) sendWithRetry(ctx context.Context, rule Rule, ch Channel, paylo
 			}
 
 			if isAlert && attempt == 1 {
-				if !e.startWaiting(ch.ID) {
+				if waiting = e.startWaiting(ch.ID); !waiting {
 					e.hold(ctx, rule, ch, payload, "retry_queue_full")
 					return result.Error
 				}
-				defer e.stopWaiting(ch.ID)
 			}
 
 			delay := retrySchedule[attempt-1]

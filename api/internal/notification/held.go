@@ -95,7 +95,8 @@ func (e *Engine) startWaiting(channelID int64) bool {
 func (e *Engine) stopWaiting(channelID int64) {
 	e.heldMu.Lock()
 	defer e.heldMu.Unlock()
-	if e.waiting[channelID]--; e.waiting[channelID] == 0 {
+	e.waiting[channelID]--
+	if e.waiting[channelID] == 0 {
 		delete(e.waiting, channelID)
 	}
 }
